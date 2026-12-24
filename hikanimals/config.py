@@ -37,7 +37,9 @@ EVENT = os.environ.get("CAMERA_EVENT", "VMD")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 MODEL = os.environ.get("MODEL_DIR", "/models/speciesnet")
 PORT = int(os.environ.get("PORT", "8080"))
-FAMILY_PORT = int(os.environ.get("FAMILY_PORT", "8081"))  # animal clips only, see README
+LOGIN_PORT = int(os.environ.get("LOGIN_PORT", "8081"))  # the only port to put on the internet, see README
+OWNER_PASSWORD = _secret("OWNER_PASSWORD")
+FAMILY_PASSWORD = _secret("FAMILY_PASSWORD")
 
 BACKFILL_DAYS = int(os.environ.get("BACKFILL_DAYS", "365"))
 POLL_SECONDS = float(os.environ.get("POLL_MINUTES", "2")) * 60

@@ -10,22 +10,22 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 
-from . import config, motion, store
+from . import auth, config, motion, store
 from .camera import Camera, CameraError, LoginRefused
 
 PAGE = 60
 SEEN = 0.6  # person or vehicle score that counts in the filters
 KINDS = {"animals": "animal=1 AND wrong=0", "people": f"person_conf>={SEEN}", "vehicles": f"vehicle_conf>={SEEN}",
          "wrong": "wrong=1", "all": "1=1"}
-# What the family port may show: animals, and nobody walking past in the same clip.
+# What family may see: animals, and nobody walking past in the same clip.
 FAMILY = f"status='done' AND animal=1 AND wrong=0 AND COALESCE(person_conf,0)<{SEEN}"
 fetching = defaultdict(threading.Lock)
 turns = asyncio.Semaphore(4)  # copying from a camera is slow; keep it from blocking the rest of the page
 
 
 def _family(request):
-    """The port is a fact of the connection; nothing the visitor sends can change it. Any other port gets the family view."""
-    return (request.scope.get("server") or (None, None))[1] != config.PORT
+    """Set by auth.Gate. Anything but the owner gets the family view."""
+    return request.scope.get("role") != "owner"
 
 
 def _rows(sql, args=()):
@@ -116,7 +116,7 @@ def still(request):
     e = _event(request)
     if not e or not e["still"] or not (config.DATA / e["still"]).exists():
         return JSONResponse({"error": "no picture"}, 404)
-    return FileResponse(config.DATA / e["still"], headers={"Cache-Control": "max-age=86400"})
+    return FileResponse(config.DATA / e["still"], headers={"Cache-Control": "private, max-age=86400"})
 
 
 def _clip_path(e):
@@ -139,7 +139,7 @@ def clip(request):
     path = _wanted(request, e) if e else None
     if not path or not path.exists():
         return JSONResponse({"error": "clip not here yet"}, 404)
-    return FileResponse(path, media_type="video/mp4")
+    return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private"})
 
 
 def _fetch(e, small):
@@ -208,6 +208,8 @@ async def home(request):
     page = (Path(__file__).parent / "static" / "index.html").read_text()
     if _family(request):
         page = page.replace("<html ", "<html data-family ", 1)
+    if request.scope.get("signed_in"):
+        page = page.replace("<html ", "<html data-login ", 1)
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
@@ -215,7 +217,9 @@ async def healthz(request):
     return JSONResponse({"ok": True})
 
 
-app = Starlette(routes=[
+app = auth.Gate(Starlette(routes=[
+    Route("/login", auth.login, methods=["GET", "POST"]),
+    Route("/logout", auth.logout, methods=["POST"]),
     Route("/", home),
     Route("/healthz", healthz),
     Route("/api/events", events),
@@ -225,4 +229,4 @@ app = Starlette(routes=[
     Route("/api/events/{id:int}/clip", clip),
     Route("/api/events/{id:int}/fetch", fetch, methods=["POST"]),
     Route("/api/events/{id:int}/mark", mark, methods=["POST"]),
-])
+]))

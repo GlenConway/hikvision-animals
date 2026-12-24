@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from hikanimals import camera, config, motion, store, web
+from hikanimals import auth, camera, config, motion, store, web
 from hikanimals.detect import name_animal, overlap
 
-HOME, FAMILY = f"http://test:{config.PORT}", f"http://test:{config.FAMILY_PORT}"
+HOME, OUTSIDE = f"http://test:{config.PORT}", f"https://test:{config.LOGIN_PORT}"
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 AST = timezone(timedelta(hours=-4))
 NS = 'xmlns="http://www.hikvision.com/ver20/XMLSchema"'
@@ -261,7 +261,65 @@ def test_jump_bar_days():
     assert len(c.get("/api/events?from=2026-11-30").json()["events"]) == 3
 
 
-def test_family_port_shows_animal_clips_only():
+@pytest.fixture
+def outside(monkeypatch):
+    monkeypatch.setattr(config, "OWNER_PASSWORD", "owner password")
+    monkeypatch.setattr(config, "FAMILY_PASSWORD", "family password")
+    auth.failures.clear()
+
+    def sign_in(password=None, **headers):
+        c = TestClient(web.app, base_url=OUTSIDE, follow_redirects=False, headers=headers)
+        if password:
+            r = c.post("/login", data={"password": password})
+            assert r.status_code == 303, r.text
+            assert all(x in r.headers["set-cookie"].lower() for x in ("secure", "httponly", "samesite=lax"))
+        return c
+    return sign_in
+
+
+def test_nothing_without_signing_in(outside):
+    store.add_events("Garage 1", [ev(0)], AST)
+    c = outside(Host=f"test:{config.PORT}", **{"X-Forwarded-Port": str(config.PORT)})
+    assert c.get("/").headers["location"] == "login" and c.get("/login").status_code == 200
+    for path in ("/api/events", "/api/days", "/api/status", "/api/events/1/still", "/api/events/1/clip", "/healthz", "/login/", "/nope"):
+        assert c.get(path).status_code == 401, path
+    for path in ("/api/events/1/fetch", "/api/events/1/mark?wrong=1", "/logout"):
+        assert c.post(path).status_code == 401, path
+    good = auth.make_token("family")
+    role, expires, mark = good.split(".")
+    for bad in ("", "x", "owner", f"owner.{expires}.{mark}", f"family.{int(expires) + 1}.{mark}", f"family.1.{auth._sign('family', 1)}", good[:-1], "family.\u0661.x"):
+        assert auth.read_token(bad) is None, bad
+    assert auth.read_token(good) == "family"
+
+
+def test_password_decides_the_view_and_changing_it_signs_out(outside, monkeypatch):
+    owner, family = outside("owner password"), outside("family password")
+    assert "data-family" not in owner.get("/").text.split(">")[1] and "data-family" in family.get("/").text.split(">")[1]
+    assert owner.get("/").headers["x-frame-options"] == "DENY"
+    monkeypatch.setattr(config, "FAMILY_PASSWORD", "another password")
+    assert family.get("/api/status").status_code == 401 and owner.get("/api/status").status_code == 200
+    owner.post("/logout")
+    assert owner.get("/api/status").status_code == 401
+
+
+def test_guessing_is_stopped(outside):
+    c = outside(**{"X-Real-IP": "203.0.113.5"})
+    assert [c.post("/login", data={"password": "wrong"}).status_code for _ in range(7)] == [401] * 5 + [429] * 2
+    assert c.post("/login", data={"password": "owner password"}).status_code == 429
+    outside("owner password", **{"X-Real-IP": "203.0.113.6"})  # others can still sign in
+    for i in range(200):
+        r = outside(**{"X-Real-IP": f"198.51.100.{i}"}).post("/login", data={"password": "wrong"})
+    assert r.status_code == 429  # many addresses together
+
+
+def test_no_passwords_means_nobody_gets_in(monkeypatch):
+    monkeypatch.setattr(config, "OWNER_PASSWORD", "")
+    monkeypatch.setattr(config, "FAMILY_PASSWORD", "")
+    c = TestClient(web.app, base_url=OUTSIDE, follow_redirects=False)
+    assert c.post("/login", data={"password": ""}).status_code == 403 and c.get("/api/events").status_code == 401
+
+
+def test_family_sees_animal_clips_only(outside):
     store.add_events("Garage 1", [ev(0), ev(10), ev(20), ev(30)], AST)
     with store.db() as con:
         ids = [r[0] for r in con.execute("SELECT id FROM events ORDER BY start_ts")]
@@ -271,7 +329,7 @@ def test_family_port_shows_animal_clips_only():
         con.execute("UPDATE events SET person_conf=.9 WHERE id=?", (ids[2],))
         con.execute("UPDATE events SET wrong=1 WHERE id=?", (ids[3],))
     store.note("Garage 1", "cannot reach the camera at 192.168.0.70", ok=False)
-    home, family = TestClient(web.app, base_url=HOME), TestClient(web.app, base_url=FAMILY)
+    home, family = TestClient(web.app, base_url=HOME), outside("family password")
     for kind in ("animals", "all", "people", "wrong", "vehicles"):
         r = family.get(f"/api/events?kind={kind}", headers={"Host": f"test:{config.PORT}", "X-Forwarded-Port": str(config.PORT)})
         assert {e["id"] for e in r.json()["events"]} <= {ids[0]}
@@ -284,4 +342,3 @@ def test_family_port_shows_animal_clips_only():
     assert family.get(f"/api/events/{ids[0]}/still").status_code == 200
     assert family.post(f"/api/events/{ids[0]}/mark?wrong=1").status_code == 403
     assert "192.168" not in family.get("/api/status").text + family.post(f"/api/events/{ids[0]}/fetch").text
-    assert "<html data-family" in family.get("/").text and "<html data-family" not in home.get("/").text

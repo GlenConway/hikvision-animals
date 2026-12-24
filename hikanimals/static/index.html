@@ -7,7 +7,7 @@
 <style>
 :root { color-scheme: light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --dim:#5d685f; --line:#d9ddd4; --accent:#2f6b45; --on:#fff; --bad:#a93a1c }
 @media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
-* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong { display:none !important }
+* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong, html:not([data-login]) #out { display:none !important }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
 header, main { max-width:1560px; margin:auto; padding:16px 52px }
 
@@ -15,10 +15,11 @@ h1 { font-size:1.35rem; margin:0 0 6px }
 h2 { font-size:1rem; margin:22px 0 10px; scroll-margin-top:16px }
 .cams { display:flex; flex-wrap:wrap; gap:4px 28px; color:var(--dim); font-size:.9rem }
 .cams b { color:var(--ink) } .bad { color:var(--bad) }
-form { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px }
+#out { float:right; margin:0; display:block } #out button { width:auto }
+#filters { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px }
 select, input, button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:7px; padding:8px 11px; min-height:42px }
 button { cursor:pointer } :focus-visible { outline:3px solid var(--accent); outline-offset:2px }
-@media (max-width:700px) { header, main { padding:16px 40px 16px 16px } form { display:grid; grid-template-columns:1fr 1fr; gap:8px } form > * { min-width:0; width:100% } form [type=reset] { grid-column:1 / -1 } }
+@media (max-width:700px) { header, main { padding:16px 40px 16px 16px } #filters { display:grid; grid-template-columns:1fr 1fr; gap:8px } #filters > * { min-width:0; width:100% } #filters [type=reset] { grid-column:1 / -1 } }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:14px }
 .card { padding:0; text-align:left; overflow:hidden; border-radius:9px; display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; width:100% }
 .card img { width:100%; aspect-ratio:3/2; object-fit:cover; display:block; background:#0003 }
@@ -49,6 +50,7 @@ dialog::backdrop { background:#000a }
 </head>
 <body>
 <header>
+  <form id="out" method="post" action="logout"><button>Sign out</button></form>
   <h1>Driveway wildlife</h1>
   <div class="cams" id="cams" aria-live="polite"></div>
   <form id="filters">
@@ -117,7 +119,7 @@ async function load(fresh, start = "") {
   if (next) q.set("before", next)
   else if (from) q.set("from", from)
   let data
-  try { const r = await fetch("api/events?" + q); if (!r.ok) throw 0; data = await r.json() }
+  try { const r = await fetch("api/events?" + q); if (r.status === 401) return location.assign("login"); if (!r.ok) throw 0; data = await r.json() }
   catch { if (mine === run) { $("empty").hidden = false; $("empty").textContent = "Could not load the clips. Is the service running?" } return }
   if (mine !== run) return
   if (fresh) { shown = []; visits = []; $("list").replaceChildren() }
@@ -204,7 +206,7 @@ async function open(i) {
   if (!$("viewer").open) $("viewer").showModal()
   let error = "The service did not answer."
   asking?.abort(); asking = new AbortController()
-  try { const r = await fetch(`api/events/${e.id}/fetch${q}`, { method: "POST", signal: asking.signal }); error = r.ok ? null : (await r.json()).error } catch {}
+  try { const r = await fetch(`api/events/${e.id}/fetch${q}`, { method: "POST", signal: asking.signal }); if (r.status === 401) return location.assign("login"); error = r.ok ? null : (await r.json()).error } catch {}
   if (at !== i || !$("viewer").open) return
   stage.replaceChildren(error ? el("p", { textContent: "This clip can't be played: " + error })
     : el("video", { src: `api/events/${e.id}/clip${q}`, controls: true, autoplay: true, muted: true, playsInline: true }))

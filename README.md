@@ -8,16 +8,32 @@ Goes through the motion recordings on Hikvision cameras, finds the clips with an
 2. `docker compose up -d`
 3. Open `http://<docker host>:8090`
 
-The page has no login, and it can play anything recorded on the cameras. Keep it on the home network.
+Port 8090 has no login, and it can play anything recorded on the cameras. Keep it on the home network.
 
 ## Sharing it with family
 
-Port 8081 in the container shows animal clips only. Clips with a person in them, clips marked as wrong, and the camera messages are left out, and nothing can be changed. It is not published on the host, so only containers in the same compose project reach it.
+Port 8091 asks for a password. `OWNER_PASSWORD` shows everything. `FAMILY_PASSWORD` shows animal clips only: clips with a person in them, clips marked as wrong and the camera messages are left out, and nothing can be changed. Port 8090 has no login, so never put that one on the internet.
 
-To share it, use a Cloudflare Tunnel with Cloudflare Access as the login. Create the Access application before the tunnel route, and turn on "Protect with Access" on each route:
+An nginx site for it, with your own name and certificate:
 
-- family address: `http://hikvision-animals:8081`
-- your own address, with a policy that allows only you: `http://hikvision-animals:8080`
+```nginx
+server {
+    listen 443 ssl;
+    server_name wildlife.example.org;
+    ssl_certificate     /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://docker-host:8091;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;  # wrong passwords are counted per address
+        proxy_read_timeout 180s;                  # copying a clip from a camera can be slow
+        proxy_max_temp_file_size 0;
+    }
+}
+```
+
+Signing in needs HTTPS, and lasts 180 days on each device. Changing a password signs out everyone who used it. Five wrong passwords lock an address out for 15 minutes.
 
 ## How it works
 
