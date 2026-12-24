@@ -80,7 +80,8 @@ def events(request):
     rows = _rows(f"SELECT * FROM events WHERE {' AND '.join(where)} ORDER BY start_ts DESC, id DESC LIMIT {PAGE + 1}", args)
     more = len(rows) > PAGE
     rows = rows[:PAGE]
-    return JSONResponse({"events": [_public(e) for e in rows], "next": f"{rows[-1]['start_ts']}:{rows[-1]['id']}" if more else None})
+    return JSONResponse({"events": [_public(e) for e in rows], "more": more,
+                         "last": f"{rows[-1]['start_ts']}:{rows[-1]['id']}" if rows else None})
 
 
 def days(request):

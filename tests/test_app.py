@@ -260,8 +260,9 @@ def test_page_after_page():
         con.execute("UPDATE events SET status='done', animal=1, species='cat'")
     c = TestClient(web.app, base_url=HOME)
     one = c.get("/api/events").json()
-    two = c.get("/api/events", params={"before": one["next"]}).json()
-    assert len(one["events"]) == web.PAGE and len(two["events"]) == 5 and two["next"] is None
+    two = c.get("/api/events", params={"before": one["last"]}).json()
+    assert len(one["events"]) == web.PAGE and len(two["events"]) == 5 and one["more"] and not two["more"]
+    assert c.get("/api/events", params={"before": two["last"]}).json() == {"events": [], "more": False, "last": None}
 
 
 def test_jump_bar_days():
