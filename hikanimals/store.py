@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from . import config
 
 MAX_TRIES = 10  # with the waits in fail(), about a week
+RENAMED = {"squirrel family": "squirrel", "raccoon family": "raccoon"}  # what earlier versions called them
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -46,7 +47,7 @@ def setup():
         # Interrupted last time. The try was counted, so a clip that crashes the worker is put off, not repeated at once.
         con.execute("UPDATE events SET status='pending', next_try=?+300*(tries-1) WHERE status='working'", (int(time.time()),))
         con.execute("DELETE FROM cameras")
-        for old, new in config.SPECIES_NAMES.items():  # clips named before the setting was added
+        for old, new in (RENAMED | config.SPECIES_NAMES).items():  # clips named before the change
             con.execute("UPDATE events SET species=? WHERE species=?", (new, old))
 
 

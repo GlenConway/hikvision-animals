@@ -7,8 +7,8 @@ from . import config
 
 MOVING = 0.15  # share of a detected box that must have changed during the clip
 UNKNOWN = "unidentified animal"
-FAMILIES = {"cervidae": "deer", "felidae": "cat family", "canidae": "dog family", "sciuridae": "squirrel family",
-            "procyonidae": "raccoon family", "leporidae": "rabbit or hare", "mustelidae": "weasel family",
+FAMILIES = {"cervidae": "deer", "felidae": "cat family", "canidae": "dog family", "sciuridae": "squirrel",
+            "procyonidae": "raccoon", "leporidae": "rabbit or hare", "mustelidae": "weasel family",
             "mephitidae": "skunk", "ursidae": "bear", "corvidae": "crow family", "didelphidae": "opossum"}
 FRIENDLY = {"northern raccoon": "raccoon", "domestic cat": "cat", "domestic dog": "dog", "american red squirrel": "red squirrel"}
 
@@ -33,16 +33,18 @@ def name_animal(scores):
         if common in ("blank", "human", "vehicle") or parts[5] == "sapiens":
             other += p
             continue
+        common = FRIENDLY.get(common, common)
         species[config.SPECIES_NAMES.get(common, common)] += p
         if parts[3]:
             family[parts[3]] += p
         if parts[1]:
             klass[parts[1]] += p
-    for table, names, floor in ((species, FRIENDLY, 0.5), (family, FAMILIES, 0.5)):
+    for table, names, floor in ((species, {}, 0.5), (family, FAMILIES, 0.5)):
         if table:
             best = max(table, key=table.get)
             if table[best] >= floor and (table is species or best in names):
-                return names.get(best, best), table[best], other
+                name = names.get(best, best)
+                return config.SPECIES_NAMES.get(name, name), table[best], other
     if klass.get("aves", 0) >= 0.4:
         return "bird", klass["aves"], other
     return UNKNOWN, max(species.values(), default=0.0), other

@@ -186,6 +186,21 @@ def test_camera_labels_only_change_the_page(monkeypatch):
     assert (cam["name"], cam["label"]) == ("Garage 1", "Garage left")
 
 
+def test_squirrels_and_merging_names(monkeypatch):
+    red = label("mammalia", "rodentia", "sciuridae", "tamiasciurus", "hudsonicus", "american red squirrel")
+    grey = label("mammalia", "rodentia", "sciuridae", "sciurus", "carolinensis", "eastern gray squirrel")
+    assert name_animal({red: .8})[0] == "red squirrel"
+    assert name_animal({red: .4, grey: .4})[0] == "squirrel"
+    monkeypatch.setattr(config, "SPECIES_NAMES", {"red squirrel": "squirrel"})
+    assert name_animal({red: .8})[0] == "squirrel"
+    store.add_events("Garage 1", [ev(0)], AST)
+    with store.db() as con:
+        con.execute("UPDATE events SET status='done', animal=1, species='squirrel family'")
+    store.setup()
+    with store.db() as con:
+        assert con.execute("SELECT species FROM events").fetchone()[0] == "squirrel"
+
+
 def test_overlap():
     assert overlap((0, 0, 1, 1), (0, 0, 1, 1)) == 1
     assert overlap((0, 0, .2, .2), (.5, .5, .2, .2)) == 0
