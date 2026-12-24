@@ -3,6 +3,7 @@ services:
     image: kcr.kinsac.com/hikvision-animals:latest
     container_name: hikvision-animals
     restart: unless-stopped
+    cpu_shares: 128  # low priority: other containers go first when the processor is busy (the default is 1024)
     env_file: .env
     ports:
       - "8090:8080"  # home network, no login
