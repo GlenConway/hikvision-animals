@@ -22,7 +22,9 @@ docker run --rm --network none --entrypoint python "$REPO:$VERSION" -c '
 import torch
 from hikanimals import web, worker
 from hikanimals.detect import Detector
-assert "sm_61" in torch.cuda.get_arch_list() or "+cpu" in torch.__version__, "this PyTorch does not support a GTX 1070"
+archs = torch.cuda.get_arch_list()
+# A GTX 1070 is sm_61, and also runs code built for sm_60.
+assert {"sm_60", "sm_61"} & set(archs) or "+cpu" in torch.__version__, f"this PyTorch does not support a GTX 1070: {archs}"
 Detector()
 print("ok  PyTorch", torch.__version__, "and both models load without a network")'
 
