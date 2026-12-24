@@ -7,7 +7,7 @@
 <style>
 :root { color-scheme: light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --dim:#5d685f; --line:#d9ddd4; --accent:#2f6b45; --on:#fff; --bad:#a93a1c }
 @media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
-* { box-sizing:border-box } [hidden] { display:none !important }
+* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong { display:none !important }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
 header, main { max-width:1560px; margin:auto; padding:16px 52px }
 
@@ -214,7 +214,7 @@ async function status() {
   try {
     const s = await (await fetch("api/status")).json()
     $("cams").replaceChildren(...s.cameras.map(c => el("div", {}, el("b", { textContent: c.label + " " }),
-      `${c.animals} animal clip${c.animals === 1 ? "" : "s"}, ${c.done.toLocaleString()} checked, ${c.waiting.toLocaleString()} waiting` + (c.failed ? `, ${c.failed} failed` : ""),
+      `${c.animals} animal clip${c.animals === 1 ? "" : "s"}` + (c.done === undefined ? "" : `, ${c.done.toLocaleString()} checked, ${c.waiting.toLocaleString()} waiting`) + (c.failed ? `, ${c.failed} failed` : ""),
       ...(c.ok ? [] : [el("div", { className: "bad", textContent: c.message })]))))
     fill(form.camera, s.cameras.map(c => [c.name, c.label])); fill(form.species, s.species.map(x => [x.name, `${x.name} (${x.n})`]))
   } catch {}

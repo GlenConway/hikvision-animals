@@ -27,7 +27,7 @@ ModelInfo('/models/speciesnet')" \
 COPY hikanimals hikanimals
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data MODEL_DIR=/models/speciesnet
 VOLUME /data
-EXPOSE 8080
+EXPOSE 8080 8081
 HEALTHCHECK --interval=60s --timeout=10s --start-period=60s \
   CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8080\")}/healthz', timeout=8)"
 CMD ["python", "-m", "hikanimals"]

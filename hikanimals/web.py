@@ -7,7 +7,7 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 
 from . import config, motion, store
@@ -17,8 +17,15 @@ PAGE = 60
 SEEN = 0.6  # person or vehicle score that counts in the filters
 KINDS = {"animals": "animal=1 AND wrong=0", "people": f"person_conf>={SEEN}", "vehicles": f"vehicle_conf>={SEEN}",
          "wrong": "wrong=1", "all": "1=1"}
+# What the family port may show: animals, and nobody walking past in the same clip.
+FAMILY = f"status='done' AND animal=1 AND wrong=0 AND COALESCE(person_conf,0)<{SEEN}"
 fetching = defaultdict(threading.Lock)
 turns = asyncio.Semaphore(4)  # copying from a camera is slow; keep it from blocking the rest of the page
+
+
+def _family(request):
+    """The port is a fact of the connection; nothing the visitor sends can change it. Any other port gets the family view."""
+    return (request.scope.get("server") or (None, None))[1] != config.PORT
 
 
 def _rows(sql, args=()):
@@ -37,8 +44,9 @@ def _public(e):
             "still": bool(e["still"]), "saved": bool(e["clip"]), "wrong": bool(e["wrong"])}
 
 
-def _filters(q):
-    where, args = ["status='done'", KINDS.get(q.get("kind", "animals"), KINDS["animals"])], []
+def _filters(request):
+    q = request.query_params
+    where, args = [FAMILY if _family(request) else "status='done'", KINDS.get(q.get("kind", "animals"), KINDS["animals"])], []
     for key, column in (("camera", "camera"), ("species", "species")):
         if q.get(key):
             where.append(f"{column}=?")
@@ -51,7 +59,7 @@ def _filters(q):
 
 def events(request):
     q = request.query_params
-    where, args = _filters(q)
+    where, args = _filters(request)
     if q.get("from"):  # start at this day and go back in time
         where.append("substr(start_local,1,10)<=?")
         args.append(q["from"])
@@ -68,7 +76,7 @@ def events(request):
 
 def days(request):
     """Every day with matching clips, newest first, for the jump bar."""
-    where, args = _filters(request.query_params)
+    where, args = _filters(request)
     out = {}
     for r in _rows(f"SELECT substr(start_local,1,10) day, species, COUNT(*) n FROM events WHERE {' AND '.join(where)} "
                    "GROUP BY day, species ORDER BY day DESC, n DESC", args):
@@ -80,6 +88,11 @@ def days(request):
 
 
 def status(request):
+    if _family(request):  # no camera messages: they can name addresses on the home network
+        n = {r["camera"]: r["n"] for r in _rows(f"SELECT camera, COUNT(*) n FROM events WHERE {FAMILY} GROUP BY camera")}
+        species = _rows(f"SELECT species name, COUNT(*) n FROM events WHERE {FAMILY} GROUP BY species ORDER BY n DESC")
+        return JSONResponse({"cameras": [{"name": c, "label": _label(c), "ok": True, "animals": n.get(c, 0)} for c in config.CAMERAS],
+                             "species": species})
     counts = _rows("SELECT camera, SUM(status='done') done, SUM(status IN ('pending','working')) waiting, SUM(status='failed') failed, "
                    "SUM(animal=1 AND wrong=0) animals, MIN(CASE WHEN status='done' THEN start_local END) back_to FROM events GROUP BY camera")
     notes = {r["name"]: r for r in _rows("SELECT * FROM cameras")}
@@ -94,7 +107,8 @@ def status(request):
 
 
 def _event(request):
-    rows = _rows("SELECT * FROM events WHERE id=?", (request.path_params["id"],))
+    allowed = FAMILY if _family(request) else "1=1"
+    rows = _rows(f"SELECT * FROM events WHERE id=? AND {allowed}", (request.path_params["id"],))
     return rows[0] if rows else None
 
 
@@ -176,12 +190,14 @@ async def fetch(request):
                 return JSONResponse({"error": "no longer wanted"}, 499)
             await run_in_threadpool(_fetch, e, request.query_params.get("small") == "1")
     except (CameraError, motion.ClipError, OSError) as x:
-        return JSONResponse({"error": str(x)}, 502)
+        return JSONResponse({"error": "it could not be copied from the camera" if _family(request) else str(x)}, 502)
     return JSONResponse({"ok": True})
 
 
 def mark(request):
     """Flag a detection as wrong, or take the flag back."""
+    if _family(request):
+        return JSONResponse({"error": "not allowed"}, 403)
     wrong = 1 if request.query_params.get("wrong") == "1" else 0
     with store.db() as con:
         con.execute("UPDATE events SET wrong=? WHERE id=?", (wrong, request.path_params["id"]))
@@ -189,7 +205,10 @@ def mark(request):
 
 
 async def home(request):
-    return FileResponse(Path(__file__).parent / "static" / "index.html", headers={"Cache-Control": "no-cache"})
+    page = (Path(__file__).parent / "static" / "index.html").read_text()
+    if _family(request):
+        page = page.replace("<html ", "<html data-family ", 1)
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
 async def healthz(request):

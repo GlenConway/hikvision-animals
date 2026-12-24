@@ -10,6 +10,15 @@ Goes through the motion recordings on Hikvision cameras, finds the clips with an
 
 The page has no login, and it can play anything recorded on the cameras. Keep it on the home network.
 
+## Sharing it with family
+
+Port 8081 in the container shows animal clips only. Clips with a person in them, clips marked as wrong, and the camera messages are left out, and nothing can be changed. It is not published on the host, so only containers in the same compose project reach it.
+
+To share it, use a Cloudflare Tunnel with Cloudflare Access as the login. Create the Access application before the tunnel route, and turn on "Protect with Access" on each route:
+
+- family address: `http://hikvision-animals:8081`
+- your own address, with a policy that allows only you: `http://hikvision-animals:8080`
+
 ## How it works
 
 1. It asks each camera (ISAPI) for new motion events every two minutes, and walks back through older recordings one day at a time. New events are always checked first.

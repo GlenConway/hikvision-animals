@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 from hikanimals import camera, config, motion, store, web
 from hikanimals.detect import name_animal, overlap
 
+HOME, FAMILY = f"http://test:{config.PORT}", f"http://test:{config.FAMILY_PORT}"
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 AST = timezone(timedelta(hours=-4))
 NS = 'xmlns="http://www.hikvision.com/ver20/XMLSchema"'
@@ -179,7 +180,7 @@ def test_camera_labels_only_change_the_page(monkeypatch):
     store.add_events("Garage 1", [ev(0)], AST)
     with store.db() as con:
         con.execute("UPDATE events SET status='done', animal=1, species='cat'")
-    c = TestClient(web.app)
+    c = TestClient(web.app, base_url=HOME)
     assert c.get("/api/events?camera=Garage 1").json()["events"][0]["camera"] == "Garage left"
     cam = c.get("/api/status").json()["cameras"][0]
     assert (cam["name"], cam["label"]) == ("Garage 1", "Garage left")
@@ -217,7 +218,7 @@ def test_mp4_and_page(clip):
         ids = [r[0] for r in con.execute("SELECT id FROM events ORDER BY start_ts")]
     store.finish(row(ids[0]), animal=1, species="raccoon", species_score=.9, clip="clips/a.mp4")
     store.finish(row(ids[1]), animal=0, person_conf=.9)
-    c = TestClient(web.app)
+    c = TestClient(web.app, base_url=HOME)
     assert c.get("/").status_code == 200
     animals = c.get("/api/events").json()["events"]
     assert [e["species"] for e in animals] == ["raccoon"]
@@ -242,7 +243,7 @@ def test_page_after_page():
     store.add_events("Garage 1", [ev(i) for i in range(web.PAGE + 5)], AST)
     with store.db() as con:
         con.execute("UPDATE events SET status='done', animal=1, species='cat'")
-    c = TestClient(web.app)
+    c = TestClient(web.app, base_url=HOME)
     one = c.get("/api/events").json()
     two = c.get("/api/events", params={"before": one["next"]}).json()
     assert len(one["events"]) == web.PAGE and len(two["events"]) == 5 and two["next"] is None
@@ -253,8 +254,34 @@ def test_jump_bar_days():
     with store.db() as con:
         con.execute("UPDATE events SET status='done', animal=1, species='cat'")
         con.execute("UPDATE events SET species='raccoon' WHERE id=(SELECT MIN(id) FROM events)")
-    c = TestClient(web.app)
+    c = TestClient(web.app, base_url=HOME)
     days = c.get("/api/days").json()["days"]
     assert days == [{"day": "2026-12-01", "clips": 1, "species": ["cat"]}, {"day": "2026-11-30", "clips": 3, "species": ["cat", "raccoon"]}]
     assert [d["clips"] for d in c.get("/api/days?species=raccoon").json()["days"]] == [1]
     assert len(c.get("/api/events?from=2026-11-30").json()["events"]) == 3
+
+
+def test_family_port_shows_animal_clips_only():
+    store.add_events("Garage 1", [ev(0), ev(10), ev(20), ev(30)], AST)
+    with store.db() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM events ORDER BY start_ts")]
+        (config.DATA / "x.jpg").write_bytes(b"x")
+        con.execute("UPDATE events SET status='done', animal=1, species='cat', still='x.jpg'")
+        con.execute("UPDATE events SET animal=0, species=NULL, person_conf=.9 WHERE id=?", (ids[1],))
+        con.execute("UPDATE events SET person_conf=.9 WHERE id=?", (ids[2],))
+        con.execute("UPDATE events SET wrong=1 WHERE id=?", (ids[3],))
+    store.note("Garage 1", "cannot reach the camera at 192.168.0.70", ok=False)
+    home, family = TestClient(web.app, base_url=HOME), TestClient(web.app, base_url=FAMILY)
+    for kind in ("animals", "all", "people", "wrong", "vehicles"):
+        r = family.get(f"/api/events?kind={kind}", headers={"Host": f"test:{config.PORT}", "X-Forwarded-Port": str(config.PORT)})
+        assert {e["id"] for e in r.json()["events"]} <= {ids[0]}
+    assert [e["id"] for e in family.get("/api/events").json()["events"]] == [ids[0]]
+    assert [d["clips"] for d in family.get("/api/days?kind=all").json()["days"]] == [1]
+    for i in ids[1:]:
+        assert family.get(f"/api/events/{i}/still").status_code == 404 and home.get(f"/api/events/{i}/still").status_code == 200
+        assert family.get(f"/api/events/{i}/clip").status_code == 404
+        assert family.post(f"/api/events/{i}/fetch").status_code == 404
+    assert family.get(f"/api/events/{ids[0]}/still").status_code == 200
+    assert family.post(f"/api/events/{ids[0]}/mark?wrong=1").status_code == 403
+    assert "192.168" not in family.get("/api/status").text + family.post(f"/api/events/{ids[0]}/fetch").text
+    assert "<html data-family" in family.get("/").text and "<html data-family" not in home.get("/").text
