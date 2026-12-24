@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Driveway wildlife</title>
+<style>
+:root { color-scheme: light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --dim:#5d685f; --line:#d9ddd4; --accent:#2f6b45; --on:#fff; --bad:#a93a1c }
+@media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
+* { box-sizing:border-box } [hidden] { display:none !important }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
+header, main { max-width:1500px; margin:auto; padding:16px 20px }
+h1 { font-size:1.35rem; margin:0 0 6px }
+h2 { font-size:1rem; margin:22px 0 10px }
+.cams { display:flex; flex-wrap:wrap; gap:4px 28px; color:var(--dim); font-size:.9rem }
+.cams b { color:var(--ink) } .bad { color:var(--bad) }
+form { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px }
+select, input, button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:7px; padding:8px 11px; min-height:42px }
+button { cursor:pointer } :focus-visible { outline:3px solid var(--accent); outline-offset:2px }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:14px }
+.card { padding:0; text-align:left; overflow:hidden; border-radius:9px; display:block; width:100% }
+.card img { width:100%; aspect-ratio:3/2; object-fit:cover; display:block; background:#0003 }
+.card div { padding:9px 12px 11px } .card strong { display:block } .card strong::first-letter, dialog h2::first-letter { text-transform:uppercase }
+.card span { color:var(--dim); font-size:.88rem }
+#more { display:block; margin:24px auto } #empty { color:var(--dim); padding:40px 0 }
+dialog { width:min(1100px,96vw); max-height:96vh; border:0; border-radius:11px; padding:0; background:var(--card); color:var(--ink) }
+dialog::backdrop { background:#000a }
+.stage { background:#000; aspect-ratio:3/2; max-height:72vh; width:100%; display:grid; place-items:center; color:#fff }
+.stage video { width:100%; height:100%; max-height:72vh } .stage p { padding:20px; text-align:center }
+.info { padding:14px 18px 18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center } .info > div { flex:1 1 260px }
+.info h2 { margin:0; font-size:1.15rem } .info p { margin:2px 0 0; color:var(--dim) }
+.go { background:var(--accent); color:var(--on); border-color:transparent }
+</style>
+</head>
+<body>
+<header>
+  <h1>Driveway wildlife</h1>
+  <div class="cams" id="cams" aria-live="polite"></div>
+  <form id="filters">
+    <select name="kind" aria-label="Show"><option value="animals">Animals</option><option value="people">People</option><option value="vehicles">Vehicles</option><option value="all">Every clip</option><option value="wrong">Marked as wrong</option></select>
+    <select name="species" aria-label="Animal"><option value="">Any animal</option></select>
+    <select name="camera" aria-label="Camera"><option value="">All cameras</option></select>
+    <input type="date" name="day" aria-label="Day">
+    <button type="reset">Clear</button>
+  </form>
+</header>
+<main><div id="list"></div><p id="empty" hidden></p><button id="more" hidden>Show more</button></main>
+<dialog id="viewer" aria-labelledby="vtitle">
+  <div class="stage" id="stage"></div>
+  <div class="info"><div><h2 id="vtitle"></h2><p id="vmeta"></p></div>
+    <button id="newer">Newer</button><button id="older">Older</button><button id="wrong"></button><button id="close" class="go">Close</button></div>
+</dialog>
+<script>
+const $ = id => document.getElementById(id), form = $("filters")
+let shown = [], next = null, at = -1, run = 0, asking = null
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
+const date = s => new Date(s + "Z"), fmt = (s, o) => date(s).toLocaleString([], { timeZone: "UTC", ...o })
+const time = s => fmt(s, { hour: "numeric", minute: "2-digit", second: "2-digit" })
+const day = s => fmt(s, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+const title = e => e.animal ? e.species : [e.person && "person", e.vehicle && "vehicle"].filter(Boolean).join(" and ") || "nothing recognised"
+
+async function load(fresh) {
+  const mine = ++run
+  if (fresh) next = null
+  const q = new URLSearchParams([...new FormData(form)].filter(([, v]) => v))
+  if (next) q.set("before", next)
+  let data
+  try { const r = await fetch("api/events?" + q); if (!r.ok) throw 0; data = await r.json() }
+  catch { if (mine === run) { $("empty").hidden = false; $("empty").textContent = "Could not load the clips. Is the service running?" } return }
+  if (mine !== run) return
+  if (fresh) { shown = []; $("list").replaceChildren() }
+  for (const e of data.events) {
+    const d = e.start.slice(0, 10)
+    let grid = $("list").lastElementChild
+    if (!grid || grid.dataset.day !== d) {
+      $("list").append(el("h2", { textContent: day(e.start) }), grid = el("div", { className: "grid" })); grid.dataset.day = d
+    }
+    const i = shown.push(e) - 1
+    grid.append(el("button", { className: "card", type: "button", onclick: () => open(i) },
+      el("img", { src: `api/events/${e.id}/still`, loading: "lazy", alt: "" }),
+      el("div", {}, el("strong", { textContent: title(e) }), el("span", { textContent: `${time(e.start)} · ${e.camera} · ${e.seconds} s` }))))
+  }
+  next = data.next; $("more").hidden = !next
+  $("empty").hidden = shown.length > 0
+  $("empty").textContent = "No clips match yet. New ones appear here as they are checked."
+}
+
+async function open(i) {
+  at = i; const e = shown[i], stage = $("stage")
+  $("vtitle").textContent = title(e)
+  $("vmeta").textContent = `${day(e.start)}, ${time(e.start)} · ${e.camera}` + (e.animal && e.score ? ` · ${Math.round(e.score * 100)}% sure` : "")
+  $("newer").disabled = i === 0; $("older").disabled = i === shown.length - 1
+  $("wrong").hidden = !e.animal; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong"
+  stage.replaceChildren(el("p", { textContent: e.saved ? "Loading…" : "Copying the clip from the camera. This takes 10 to 30 seconds." }))
+  if (!$("viewer").open) $("viewer").showModal()
+  let error = "The service did not answer."
+  asking?.abort(); asking = new AbortController()
+  try { const r = await fetch(`api/events/${e.id}/fetch`, { method: "POST", signal: asking.signal }); error = r.ok ? null : (await r.json()).error } catch {}
+  if (at !== i || !$("viewer").open) return
+  stage.replaceChildren(error ? el("p", { textContent: "This clip can't be played: " + error })
+    : el("video", { src: `api/events/${e.id}/clip`, controls: true, autoplay: true, muted: true, playsInline: true }))
+}
+
+async function status() {
+  try {
+    const s = await (await fetch("api/status")).json()
+    $("cams").replaceChildren(...s.cameras.map(c => el("div", {}, el("b", { textContent: c.name + " " }),
+      `${c.animals} animal clips, ${c.done.toLocaleString()} checked, ${c.waiting.toLocaleString()} waiting` + (c.failed ? `, ${c.failed} failed` : ""),
+      ...(c.ok ? [] : [el("div", { className: "bad", textContent: c.message })]))))
+    fill(form.camera, s.cameras.map(c => [c.name, c.name])); fill(form.species, s.species.map(x => [x.name, `${x.name} (${x.n})`]))
+  } catch {}
+}
+function fill(sel, items) {
+  const keep = sel.value
+  sel.replaceChildren(sel.options[0], ...items.map(([v, t]) => new Option(t, v))); sel.value = keep
+  if (sel.selectedIndex < 0) sel.selectedIndex = 0
+}
+form.onchange = e => { if (e.target === form.species && form.species.value) form.kind.value = "animals"; if (e.target === form.kind && form.kind.value !== "animals") form.species.value = ""; load(true) }
+form.onreset = () => setTimeout(() => load(true)); form.onsubmit = e => e.preventDefault()
+$("more").onclick = () => load(false)
+$("newer").onclick = () => open(at - 1); $("older").onclick = () => open(at + 1); $("close").onclick = () => $("viewer").close()
+$("viewer").onclose = () => { at = -1; asking?.abort(); $("stage").replaceChildren() }
+$("wrong").onclick = async () => { const e = shown[at]; const r = await fetch(`api/events/${e.id}/mark?wrong=${e.wrong ? 0 : 1}`, { method: "POST" }); if (r.ok) { e.wrong = !e.wrong; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong" } }
+status(); load(true); setInterval(status, 15000)
+</script>
+</body>
+</html>

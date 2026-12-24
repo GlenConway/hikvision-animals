@@ -1,0 +1,3 @@
+speciesnet==5.0.6
+starlette>=0.40,<2
+uvicorn>=0.30,<1

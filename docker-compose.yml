@@ -1,0 +1,22 @@
+services:
+  hikvision-animals:
+    image: kcr.kinsac.com/hikvision-animals:latest
+    container_name: hikvision-animals
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8090:8080"
+    volumes:
+      # Everything worth keeping: the database, pictures and animal clips. Keep this folder on a local disk;
+      # SQLite is not safe on a network share. To keep the clips on a share, mount it at /data/clips as well.
+      - /srv/hikvision-animals:/data
+      # - /mnt/nas/hikvision-clips:/data/clips
+
+    # Remove this block on a machine without an NVIDIA card.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

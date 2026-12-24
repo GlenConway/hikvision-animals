@@ -1,0 +1,219 @@
+import http.server
+import re
+import threading
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pytest
+from starlette.testclient import TestClient
+
+from hikanimals import camera, config, motion, store, web
+from hikanimals.detect import name_animal, overlap
+
+T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+AST = timezone(timedelta(hours=-4))
+NS = 'xmlns="http://www.hikvision.com/ver20/XMLSchema"'
+
+
+class FakeCamera(http.server.BaseHTTPRequestHandler):
+    events = []  # (start, end)
+    logins = 0
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body, **headers):
+        self.send_response(code)
+        for k, v in headers.items():
+            self.send_header(k.replace("_", "-"), v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        auth = self.headers.get("Authorization", "")
+        if auth:
+            type(self).logins += 1
+        if 'username="admin"' not in auth:
+            return self.reply(401, b"", WWW_Authenticate='Digest qop="auth", realm="IP Camera", nonce="abc", stale="FALSE"')
+        if "search" in self.path:
+            pos = int(re.search(r"Postion>(\d+)", body)[1])
+            a, b = (datetime.fromisoformat(t.replace("Z", "+00:00")) for t in re.findall(r"Time>([^<]+Z)<", body))
+            hits = [e for e in self.events if a <= e[0] < b][:camera.SEARCH_LIMIT]
+            items = "".join(f"<searchMatchItem><timeSpan><startTime>{s:%Y-%m-%dT%H:%M:%SZ}</startTime><endTime>{e:%Y-%m-%dT%H:%M:%SZ}</endTime></timeSpan>"
+                            f"<playbackURI>rtsp://x/?a=1&amp;name={s:%H%M%S}</playbackURI></searchMatchItem>" for s, e in hits[pos:pos + 40])
+            more = "MORE" if pos + 40 < len(hits) else "OK"
+            return self.reply(200, f"<CMSearchResult {NS}><responseStatusStrg>{more}</responseStatusStrg><matchList>{items}</matchList></CMSearchResult>".encode())
+        self.reply(200, f"<Time {NS}><localTime>2026-12-23T18:03:32-04:00</localTime></Time>".encode())
+
+    do_POST = do_GET
+
+
+@pytest.fixture
+def server():
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeCamera)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    FakeCamera.logins = 0
+    yield f"http://127.0.0.1:{s.server_port}"
+    s.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def fresh_db():
+    store.setup()
+    with store.db() as con:
+        for t in ("events", "scanned", "cameras"):
+            con.execute(f"DELETE FROM {t}")
+
+
+def ev(minute, seconds=20, uri="rtsp://x"):
+    s = T0 + timedelta(minutes=minute)
+    return {"start": s, "end": s + timedelta(seconds=seconds), "uri": uri}
+
+
+def test_search_follows_pages_and_splits_at_the_limit(server, monkeypatch):
+    monkeypatch.setattr(camera, "SEARCH_LIMIT", 100)
+    FakeCamera.events = [(T0 + timedelta(minutes=5 * i), T0 + timedelta(minutes=5 * i, seconds=9)) for i in range(250)]
+    found = camera.Camera("g", server, "admin", "x").events(T0, T0 + timedelta(days=1))
+    assert [e["start"] for e in found] == [e[0] for e in FakeCamera.events]
+    assert "&name=" in found[0]["uri"]
+
+
+def test_camera_time_keeps_its_offset(server):
+    assert camera.Camera("g", server, "admin", "x").now().utcoffset() == timedelta(hours=-4)
+
+
+def test_refused_login_is_tried_once(server):
+    with pytest.raises(camera.LoginRefused):
+        camera.Camera("g", server, "wrong", "x").now()
+    assert FakeCamera.logins == 1
+
+
+def test_events_are_stored_once_in_camera_time_and_claimed_newest_first():
+    assert store.add_events("Garage 1", [ev(0), ev(10)], AST) == 2
+    assert store.add_events("Garage 1", [ev(0), {**ev(10), "start": ev(10)["start"] + timedelta(seconds=2)}], AST) == 0
+    assert store.add_events("Garage 2", [ev(0)], AST) == 1
+    first = store.claim("Garage 1")
+    assert first["start_local"] == "2026-11-30T20:10:00"
+    assert store.claim("Garage 1")["start_local"] == "2026-11-30T20:00:00"
+    assert store.claim("Garage 1") is None
+
+
+def test_failed_events_wait_then_give_up():
+    store.add_events("Garage 1", [ev(0)], AST)
+    for n in range(store.MAX_TRIES):
+        with store.db() as con:
+            con.execute("UPDATE events SET next_try=0")
+        store.fail(store.claim("Garage 1"), "camera busy")
+        assert store.claim("Garage 1") is None
+    with store.db() as con:
+        assert con.execute("SELECT status FROM events").fetchone()[0] == "failed"
+
+
+def row(event_id):
+    with store.db() as con:
+        return dict(con.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone())
+
+
+def test_an_unreachable_camera_does_not_use_up_tries():
+    store.add_events("Garage 1", [ev(0)], AST)
+    for n in range(50):
+        store.release(store.claim("Garage 1")["id"])
+    assert store.claim("Garage 1")["tries"] == 0
+    with pytest.raises(camera.Unreachable):
+        camera.Camera("g", "http://127.0.0.1:1", "admin", "x").now()
+
+
+def test_an_event_that_grew_is_checked_again():
+    store.add_events("Garage 1", [ev(0, 10)], AST)
+    first = store.claim("Garage 1")
+    store.add_events("Garage 1", [ev(0, 40, "rtsp://longer")], AST)
+    store.finish(first, animal=0)  # result of the short version arrives late and is ignored
+    again = store.claim("Garage 1")
+    assert again["uri"] == "rtsp://longer" and again["end_ts"] - again["start_ts"] == 40
+
+
+def test_a_clip_cut_short_is_refused(server, tmp_path, monkeypatch):
+    def short(self):
+        if "Authorization" not in self.headers:
+            return self.reply(401, b"", WWW_Authenticate='Digest qop="auth", realm="IP Camera", nonce="abc"')
+        self.send_response(200)
+        self.send_header("Content-Length", "900000")
+        self.end_headers()
+        self.wfile.write(b"x" * 5000)
+    monkeypatch.setattr(FakeCamera, "do_GET", short)
+    with pytest.raises(camera.CameraError, match="part of the clip"):
+        camera.Camera("g", server, "admin", "x").download("rtsp://x", tmp_path / "a")
+
+
+def label(klass, order, family, genus, species, common):
+    return ";".join(["id", klass, order, family, genus, species, common])
+
+
+def test_names():
+    deer = label("mammalia", "cetartiodactyla", "cervidae", "odocoileus", "virginianus", "white-tailed deer")
+    mule = label("mammalia", "cetartiodactyla", "cervidae", "odocoileus", "hemionus", "mule deer")
+    assert name_animal({deer: .9})[0] == "white-tailed deer"
+    assert name_animal({deer: .4, mule: .4})[0] == "deer"
+    assert name_animal({label("", "", "", "", "", "blank"): .9, deer: .1})[2] == pytest.approx(.9)
+    assert name_animal({label("aves", "a", "b", "c", "d", "robin"): .3, label("aves", "", "", "", "", "bird"): .2})[0] == "bird"
+
+
+def test_overlap():
+    assert overlap((0, 0, 1, 1), (0, 0, 1, 1)) == 1
+    assert overlap((0, 0, .2, .2), (.5, .5, .2, .2)) == 0
+
+
+@pytest.fixture(scope="module")
+def clip(tmp_path_factory):
+    """A dark square crossing a still, textured scene."""
+    d = tmp_path_factory.mktemp("clip")
+    r = motion.ffmpeg("-f", "lavfi", "-i", "color=c=gray:s=1536x1024:r=10:d=4", "-f", "lavfi", "-i", "color=c=black:s=120x120:r=10:d=4",
+                      "-filter_complex", "[0][1]overlay=x=200+250*t:y=600", "-c:v", "libx264", "-pix_fmt", "yuv420p", d / "a.mp4")
+    assert r.returncode == 0, r.stderr
+    return d / "a.mp4"
+
+
+def test_crops_follow_the_movement(clip, tmp_path):
+    found, moved = motion.crops(clip, tmp_path, 4, 12)
+    assert moved and 1 < len(found) <= 12
+    for c in found:
+        assert np.asarray(c.image.convert("L")).min() < 40  # the square is in every crop
+        assert c.size < 1
+    # A box on the empty corner has not changed; that is how parked cars are ruled out.
+    assert motion.Crop(found[0].image, 0, 0, 1, found[0].changed).share_changed((.4, .2, .2, .1)) == 0
+
+
+def test_mp4_and_page(clip):
+    store.add_events("Garage 1", [ev(0), ev(5), ev(9)], AST)
+    motion.to_mp4(clip, config.DATA / "clips/a.mp4")
+    with store.db() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM events ORDER BY start_ts")]
+    store.finish(row(ids[0]), animal=1, species="raccoon", species_score=.9, clip="clips/a.mp4")
+    store.finish(row(ids[1]), animal=0, person_conf=.9)
+    c = TestClient(web.app)
+    assert c.get("/").status_code == 200
+    animals = c.get("/api/events").json()["events"]
+    assert [e["species"] for e in animals] == ["raccoon"]
+    assert len(c.get("/api/events?kind=all").json()["events"]) == 2
+    assert len(c.get("/api/events?kind=people&day=2026-11-30").json()["events"]) == 1
+    assert c.get("/api/events?before=x:y").status_code == 200
+    assert c.post(f"/api/events/{ids[0]}/fetch").json() == {"ok": True}
+    part = c.get(f"/api/events/{ids[0]}/clip", headers={"Range": "bytes=0-99"})
+    assert part.status_code == 206 and len(part.content) == 100  # Safari needs this
+    assert c.post(f"/api/events/{ids[1]}/fetch").status_code == 502  # camera is not there
+    c.post(f"/api/events/{ids[0]}/mark?wrong=1")
+    assert c.get("/api/events").json()["events"] == []
+    s = c.get("/api/status").json()
+    assert s["cameras"][0]["waiting"] == 1 and s["cameras"][1]["name"] == "Garage 2"
+
+
+def test_page_after_page():
+    store.add_events("Garage 1", [ev(i) for i in range(web.PAGE + 5)], AST)
+    with store.db() as con:
+        con.execute("UPDATE events SET status='done', animal=1, species='cat'")
+    c = TestClient(web.app)
+    one = c.get("/api/events").json()
+    two = c.get("/api/events", params={"before": one["next"]}).json()
+    assert len(one["events"]) == web.PAGE and len(two["events"]) == 5 and two["next"] is None

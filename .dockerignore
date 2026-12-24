@@ -1,0 +1,8 @@
+.git
+build-image.sh
+results
+tests
+**/__pycache__
+.env
+data
+*.md

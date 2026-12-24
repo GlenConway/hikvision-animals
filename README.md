@@ -1,0 +1,55 @@
+# hikvision-animals
+
+Goes through the motion recordings on Hikvision cameras, finds the clips with an animal in them, names the animal, and shows the clips on a web page.
+
+## Run it
+
+1. Copy `.env.example` to `.env` and set `CAMERA_PASSWORD`. The camera account needs remote playback permission.
+2. `docker compose up -d`
+3. Open `http://<docker host>:8090`
+
+The page has no login, and it can play anything recorded on the cameras. Keep it on the home network.
+
+## How it works
+
+1. It asks each camera (ISAPI) for new motion events every two minutes, and walks back through older recordings one day at a time. New events are always checked first.
+2. It downloads one clip at a time from each camera and finds what moved. Up to 12 full-resolution pictures of the movement are cut out.
+3. MegaDetector marks animals, people and vehicles in those pictures. Anything that did not move is ignored, such as a snow-covered car.
+4. SpeciesNet names the animal, averaged over the best pictures. It also throws out false alarms such as rain rings in puddles.
+5. Clips with an animal are kept as MP4. Every event keeps a small picture. Opening any other clip copies it from the camera at that moment, for as long as the camera still has it.
+
+Everything runs inside the container. No pictures leave the network.
+
+The image uses an NVIDIA card when it is given one (the host needs the NVIDIA Container Toolkit), and otherwise the processor. The processor copes with new events, but a backlog of thousands takes weeks. PyTorch must stay at 2.14 for GTX 10-series cards.
+
+## Camera behaviour to know about
+
+- A search returns at most 4,000 events, with no sign that more exist. Searches cover one day and are split further if they reach the limit.
+- `searchResultPostion` is Hikvision's own spelling.
+- Search times are UTC. The page shows the camera's own time, matching the text on the video.
+- A camera refuses a second download while one is running, so requests to each camera take turns.
+- A refused login is never retried, because repeated failures lock the account. Fix the password and restart the container.
+
+## Settings
+
+See `.env.example`. `CAMERA_PASSWORD_FILE` can point to a Docker secret instead of `CAMERA_PASSWORD`. 
+
+## Stored data
+
+`/srv/hikvision-animals` on the Docker host holds `events.db`, `clips`, `stills` and `cache`. Back up the first three. Animal clips are kept until you delete them, so they outlive the recordings on the cameras. Keep `events.db` on a local disk, because SQLite is not safe on a network share. `clips` can go on a share: mount it at `/data/clips`.
+
+## Build
+
+On docker4, from a clone of this repo:
+
+```bash
+git pull && sudo ./build-image.sh
+```
+
+The script builds and checks the image, then pushes it to `localhost:5000`, the same registry as `kcr.kinsac.com`. It must run on docker4, because Cloudflare refuses layers this large at `kcr.kinsac.com`.
+
+To update docker3 afterwards: `docker compose pull && docker compose up -d`. Each build also has a date-and-commit tag to go back to.
+
+## Tests
+
+`python -m pytest` needs ffmpeg, pytest, httpx, numpy, pillow, starlette and uvicorn.
