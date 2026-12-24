@@ -26,8 +26,12 @@ def _rows(sql, args=()):
         return [dict(r) for r in con.execute(sql, args)]
 
 
+def _label(camera):
+    return config.CAMERA_LABELS.get(camera, camera)
+
+
 def _public(e):
-    return {"id": e["id"], "camera": e["camera"], "start": e["start_local"], "seconds": e["end_ts"] - e["start_ts"],
+    return {"id": e["id"], "camera": _label(e["camera"]), "start": e["start_local"], "seconds": e["end_ts"] - e["start_ts"],
             "animal": bool(e["animal"]), "species": e["species"], "score": e["species_score"], "conf": e["animal_conf"],
             "person": (e["person_conf"] or 0) >= SEEN, "vehicle": (e["vehicle_conf"] or 0) >= SEEN,
             "still": bool(e["still"]), "saved": bool(e["clip"]), "wrong": bool(e["wrong"])}
@@ -62,7 +66,7 @@ def status(request):
     cams = []
     for name in config.CAMERAS:
         r, n = by.get(name, {}), notes.get(name)
-        cams.append({"name": name, "ok": bool(n["ok"]) if n else True, "message": n["message"] if n else "starting",
+        cams.append({"name": name, "label": _label(name), "ok": bool(n["ok"]) if n else True, "message": n["message"] if n else "starting",
                      **{k: r.get(k) or 0 for k in ("done", "waiting", "failed", "animals")}, "back_to": r.get("back_to")})
     species = _rows("SELECT species name, COUNT(*) n FROM events WHERE animal=1 AND wrong=0 GROUP BY species ORDER BY n DESC")
     return JSONResponse({"cameras": cams, "species": species})

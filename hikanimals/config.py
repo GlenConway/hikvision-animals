@@ -20,7 +20,15 @@ def _cameras(text):
     return out
 
 
+def _pairs(text):
+    """'a=b, c=d' -> {'a': 'b', 'c': 'd'}"""
+    pairs = (p.partition("=") for p in text.split(",") if "=" in p)
+    return {a.strip(): b.strip() for a, _, b in pairs if a.strip() and b.strip()}
+
+
 CAMERAS = _cameras(os.environ.get("CAMERAS", ""))
+# Names for the page only. The name in CAMERAS is the key in the database, so changing that starts the camera over.
+CAMERA_LABELS = _pairs(os.environ.get("CAMERA_LABELS", ""))
 CAMERA_USER = os.environ.get("CAMERA_USER", "admin")
 CAMERA_PASSWORD = _secret("CAMERA_PASSWORD")
 TRACK = os.environ.get("CAMERA_TRACK", "101")
@@ -33,6 +41,7 @@ PORT = int(os.environ.get("PORT", "8080"))
 BACKFILL_DAYS = int(os.environ.get("BACKFILL_DAYS", "365"))
 POLL_SECONDS = float(os.environ.get("POLL_MINUTES", "2")) * 60
 MIN_CONFIDENCE = float(os.environ.get("MIN_CONFIDENCE", "0.5"))
+SPECIES_NAMES = {a.lower(): b.lower() for a, b in _pairs(os.environ.get("SPECIES_NAMES", "")).items()}
 MAX_CROPS = int(os.environ.get("MAX_CROPS", "12"))
 THREADS = int(os.environ.get("THREADS", "0"))
 KEEP_CLIPS = os.environ.get("KEEP_CLIPS", "animals").lower()  # animals | all

@@ -160,6 +160,31 @@ def test_names():
     assert name_animal({label("aves", "a", "b", "c", "d", "robin"): .3, label("aves", "", "", "", "", "bird"): .2})[0] == "bird"
 
 
+def test_species_that_do_not_live_here_are_renamed(monkeypatch):
+    monkeypatch.setattr(config, "SPECIES_NAMES", config._pairs("mule deer = white-tailed deer"))
+    deer = label("mammalia", "cetartiodactyla", "cervidae", "odocoileus", "virginianus", "white-tailed deer")
+    mule = label("mammalia", "cetartiodactyla", "cervidae", "odocoileus", "hemionus", "mule deer")
+    name, score, _ = name_animal({deer: .4, mule: .4})
+    assert name == "white-tailed deer" and score == pytest.approx(.8)
+    store.add_events("Garage 1", [ev(0), ev(5)], AST)
+    with store.db() as con:
+        con.execute("UPDATE events SET status='done', animal=1, species=CASE WHEN start_ts%600=0 THEN 'mule deer' ELSE 'cat' END")
+    store.setup()
+    with store.db() as con:
+        assert sorted(r[0] for r in con.execute("SELECT species FROM events WHERE status='done'")) == ["cat", "white-tailed deer"]
+
+
+def test_camera_labels_only_change_the_page(monkeypatch):
+    monkeypatch.setattr(config, "CAMERA_LABELS", {"Garage 1": "Garage left"})
+    store.add_events("Garage 1", [ev(0)], AST)
+    with store.db() as con:
+        con.execute("UPDATE events SET status='done', animal=1, species='cat'")
+    c = TestClient(web.app)
+    assert c.get("/api/events?camera=Garage 1").json()["events"][0]["camera"] == "Garage left"
+    cam = c.get("/api/status").json()["cameras"][0]
+    assert (cam["name"], cam["label"]) == ("Garage 1", "Garage left")
+
+
 def test_overlap():
     assert overlap((0, 0, 1, 1), (0, 0, 1, 1)) == 1
     assert overlap((0, 0, .2, .2), (.5, .5, .2, .2)) == 0

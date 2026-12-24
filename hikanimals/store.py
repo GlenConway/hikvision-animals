@@ -46,6 +46,8 @@ def setup():
         # Interrupted last time. The try was counted, so a clip that crashes the worker is put off, not repeated at once.
         con.execute("UPDATE events SET status='pending', next_try=?+300*(tries-1) WHERE status='working'", (int(time.time()),))
         con.execute("DELETE FROM cameras")
+        for old, new in config.SPECIES_NAMES.items():  # clips named before the setting was added
+            con.execute("UPDATE events SET species=? WHERE species=?", (new, old))
 
 
 def add_events(camera, events, tz):

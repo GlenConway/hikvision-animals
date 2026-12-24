@@ -16,7 +16,8 @@ The page has no login, and it can play anything recorded on the cameras. Keep it
 2. It downloads one clip at a time from each camera and finds what moved. Up to 12 full-resolution pictures of the movement are cut out.
 3. MegaDetector marks animals, people and vehicles in those pictures. Anything that did not move is ignored, such as a snow-covered car.
 4. SpeciesNet names the animal, averaged over the best pictures. It also throws out false alarms such as rain rings in puddles.
-5. Clips with an animal are kept as MP4. Every event keeps a small picture. Opening any other clip copies it from the camera at that moment, for as long as the camera still has it.
+5. On the page, animal clips less than five minutes apart are shown as one visit, whichever camera recorded them.
+6. Clips with an animal are kept as MP4. Every event keeps a small picture. Opening any other clip copies it from the camera at that moment, for as long as the camera still has it.
 
 Everything runs inside the container. No pictures leave the network.
 

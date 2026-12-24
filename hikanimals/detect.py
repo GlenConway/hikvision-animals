@@ -33,7 +33,7 @@ def name_animal(scores):
         if common in ("blank", "human", "vehicle") or parts[5] == "sapiens":
             other += p
             continue
-        species[common] += p
+        species[config.SPECIES_NAMES.get(common, common)] += p
         if parts[3]:
             family[parts[3]] += p
         if parts[1]:
