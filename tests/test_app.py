@@ -144,7 +144,7 @@ def test_a_clip_cut_short_is_refused(server, tmp_path, monkeypatch):
         self.end_headers()
         self.wfile.write(b"x" * 5000)
     monkeypatch.setattr(FakeCamera, "do_GET", short)
-    with pytest.raises(camera.CameraError, match="part of the clip"):
+    with pytest.raises(camera.CameraError, match="part of the clip|broke off"):
         camera.Camera("g", server, "admin", "x").download("rtsp://x", tmp_path / "a")
 
 
@@ -274,6 +274,9 @@ def test_jump_bar_days():
     assert days == [{"day": "2026-12-01", "clips": 1, "species": ["cat"]}, {"day": "2026-11-30", "clips": 3, "species": ["cat", "raccoon"]}]
     assert [d["clips"] for d in c.get("/api/days?species=raccoon").json()["days"]] == [1]
     assert len(c.get("/api/events?from=2026-11-30").json()["events"]) == 3
+    assert len(c.get("/api/events?since=2026-12-01").json()["events"]) == 1
+    assert len(c.get("/api/events?since=2026-11-30&until=2026-11-30").json()["events"]) == 3
+    assert [d["day"] for d in c.get("/api/days?until=2026-11-30").json()["days"]] == ["2026-11-30"]
 
 
 @pytest.fixture

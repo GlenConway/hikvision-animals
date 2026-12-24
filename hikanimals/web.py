@@ -54,6 +54,10 @@ def _filters(request):
     if q.get("day"):
         where.append("substr(start_local,1,10)=?")
         args.append(q["day"])
+    for key, sign in (("since", ">="), ("until", "<=")):  # days, both included
+        if q.get(key):
+            where.append(f"substr(start_local,1,10){sign}?")
+            args.append(q[key])
     return where, args
 
 

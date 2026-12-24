@@ -36,6 +36,7 @@ button { cursor:pointer } :focus-visible { outline:3px solid var(--accent); outl
 #days button:hover { background:var(--bg) } #days [aria-current] { background:var(--line) }
 #days b { flex:0 0 4.6em; font-weight:600; white-space:nowrap } #days span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap } #days span::first-letter { text-transform:uppercase }
 @media (max-width:700px) { #ticks { margin:0 2px; padding:10px 5px } }
+#fresh { position:fixed; z-index:3; top:14px; left:50%; transform:translateX(-50%); border-radius:99px; padding:8px 20px; box-shadow:0 4px 18px #0004 }
 dialog { width:min(1100px,96vw); max-height:96vh; border:0; border-radius:11px; padding:0; background:var(--card); color:var(--ink) }
 dialog::backdrop { background:#000a }
 .stage { background:#000; aspect-ratio:3/2; max-height:72vh; width:100%; display:grid; place-items:center; color:#fff }
@@ -58,10 +59,12 @@ dialog::backdrop { background:#000a }
     <select name="kind" aria-label="Show"><option value="animals">Animals</option><option value="people">People</option><option value="vehicles">Vehicles</option><option value="all">Every clip</option><option value="wrong">Marked as wrong</option></select>
     <select name="species" aria-label="Animal"><option value="">Any animal</option></select>
     <select name="camera" aria-label="Camera"><option value="">All cameras</option></select>
-    <input type="date" name="day" aria-label="Day">
+    <select name="when" aria-label="When"><option value="">Any time</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">Last 7 days</option><option value="month">This month</option><option value="lastmonth">Last month</option><option value="quarter">Last 3 months</option><option value="year">This year</option><option value="lastyear">Last year</option><option value="day">Choose a day…</option></select>
+    <input type="date" name="day" aria-label="Day" hidden>
     <button type="reset">Clear</button>
   </form>
 </header>
+<button id="fresh" type="button" class="go" hidden>Show new clips</button>
 <nav id="jump" aria-label="Jump to a day" hidden><button id="ticks" type="button" aria-label="Jump to a day" aria-expanded="false" aria-controls="days"></button><div id="days" hidden></div></nav>
 <main><button id="newest" type="button" hidden>Back to the newest clips</button><div id="list"></div><p id="empty" hidden></p><button id="more" hidden>Show more</button></main>
 <dialog id="viewer" aria-labelledby="vtitle">
@@ -113,10 +116,22 @@ function card({ clips }) {
       el("span", { textContent: n > 1 ? `${from === to ? from : `${from} to ${to}`} · ${cameras}` : `${time(first.start)} · ${first.camera} · ${first.seconds} s` })))
 }
 
+// The filters as the service wants them. "This month" and the like become a first and last day.
+function query() {
+  const q = new URLSearchParams([...new FormData(form)].filter(([, v]) => v)), when = q.get("when"), now = new Date()
+  q.delete("when")
+  if (when !== "day") q.delete("day")
+  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate()
+  const span = { today: [[y, m, d]], yesterday: [[y, m, d - 1], [y, m, d - 1]], week: [[y, m, d - 6]], month: [[y, m, 1]], lastmonth: [[y, m - 1, 1], [y, m, 0]],
+    quarter: [[y, m - 3, Math.min(d, new Date(y, m - 2, 0).getDate())]], year: [[y, 0, 1]], lastyear: [[y - 1, 0, 1], [y - 1, 11, 31]] }[when]
+  span?.forEach((p, i) => q.set(i ? "until" : "since", new Date(Date.UTC(...p)).toISOString().slice(0, 10)))
+  return q
+}
+
 async function load(fresh, start = "") {
   const mine = ++run
-  if (fresh) { next = null; from = start; listDays() }
-  const q = new URLSearchParams([...new FormData(form)].filter(([, v]) => v))
+  if (fresh) { next = null; from = start; $("fresh").hidden = true; listDays() }
+  const q = query()
   if (next) q.set("before", next)
   else if (from) q.set("from", from)
   let data
@@ -135,11 +150,11 @@ async function load(fresh, start = "") {
 let days = [], picked = "", closing
 const TICKS = 24
 async function listDays() {
-  const q = new URLSearchParams([...new FormData(form)].filter(([, v]) => v)), asked = String(q)
+  const q = query(), asked = String(q)
   try {
     const r = await fetch("api/days?" + q); if (!r.ok) return
     const found = (await r.json()).days
-    if (asked !== String(new URLSearchParams([...new FormData(form)].filter(([, v]) => v)))) return
+    if (asked !== String(query())) return
     days = found
   } catch { return }
   $("jump").hidden = days.length < 2
@@ -213,6 +228,22 @@ async function open(i) {
     : el("video", { src: `api/events/${e.id}/clip${q}`, controls: true, autoplay: true, muted: true, playsInline: true }))
 }
 
+// New clips go straight in when you are at the top; otherwise a button appears, so nothing moves under you.
+async function refresh() {
+  if (document.hidden) return
+  status()
+  if ($("days").hidden) listDays()
+  if (from || at >= 0) return
+  const mine = run
+  let data
+  try { const r = await fetch("api/events?" + query()); if (r.status === 401) return location.assign("login"); if (!r.ok) return; data = await r.json() } catch { return }
+  if (mine !== run || at >= 0) return
+  const known = new Set(shown.map(e => e.id)), last = shown.at(-1)
+  if (!data.events.some(e => !known.has(e.id) && (!next || e.start >= last.start))) return
+  if (scrollY < 80 && $("days").hidden && !$("list").contains(document.activeElement)) load(true)
+  else $("fresh").hidden = false
+}
+
 async function status() {
   try {
     const s = await (await fetch("api/status")).json()
@@ -227,14 +258,15 @@ function fill(sel, items) {
   sel.replaceChildren(sel.options[0], ...items.map(([v, t]) => new Option(t, v))); sel.value = keep
   if (sel.selectedIndex < 0) sel.selectedIndex = 0
 }
-form.onchange = e => { if (e.target === form.species && form.species.value) form.kind.value = "animals"; if (e.target === form.kind && form.kind.value !== "animals") form.species.value = ""; picked = ""; load(true) }
-form.onreset = () => setTimeout(() => { picked = ""; load(true) }); form.onsubmit = e => e.preventDefault()
+form.onchange = e => { form.day.hidden = form.when.value !== "day"; if (e.target === form.when && form.when.value === "day" && !form.day.value) { try { form.day.showPicker() } catch { form.day.focus() } return } if (e.target === form.species && form.species.value) form.kind.value = "animals"; if (e.target === form.kind && form.kind.value !== "animals") form.species.value = ""; picked = ""; load(true) }
+form.onreset = () => setTimeout(() => { form.day.hidden = true; picked = ""; load(true) }); form.onsubmit = e => e.preventDefault()
 $("more").onclick = () => load(false)
 $("size").onclick = () => { small = !small; localStorage.small = small ? "1" : "0"; open(at) }
 $("newer").onclick = () => open(at - 1); $("older").onclick = () => open(at + 1); $("close").onclick = () => $("viewer").close()
 $("viewer").onclose = () => { at = -1; asking?.abort(); $("stage").replaceChildren() }
 $("wrong").onclick = async () => { const e = shown[at]; const r = await fetch(`api/events/${e.id}/mark?wrong=${e.wrong ? 0 : 1}`, { method: "POST" }); if (r.ok) { e.wrong = !e.wrong; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong" } }
-status(); load(true); setInterval(() => { status(); if ($("days").hidden) listDays() }, 15000)
+status(); load(true); setInterval(refresh, 15000); document.addEventListener("visibilitychange", refresh)
+$("fresh").onclick = () => { scrollTo(0, 0); picked = ""; load(true) }
 </script>
 </body>
 </html>
