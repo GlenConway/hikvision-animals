@@ -10,6 +10,10 @@ Goes through the motion recordings on Hikvision cameras, finds the clips with an
 
 Port 8090 has no login, and it can play anything recorded on the cameras. Keep it on the home network.
 
+## Naming an animal yourself
+
+Open a clip and choose "Name the animal". Your name replaces the model's on the page and in the filters, and it survives a restart. This also works on a clip where the model saw no animal. "Use the model's name" undoes it.
+
 ## Sharing it with family
 
 Port 8091 asks for a password. `OWNER_PASSWORD` shows everything. `FAMILY_PASSWORD` shows animal clips only: clips with a person in them, clips marked as wrong and the camera messages are left out, and nothing can be changed. Port 8090 has no login, so never put that one on the internet.

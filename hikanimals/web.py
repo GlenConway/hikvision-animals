@@ -15,10 +15,11 @@ from .camera import Camera, CameraError, LoginRefused
 
 PAGE = 60
 SEEN = 0.6  # person or vehicle score that counts in the filters
-KINDS = {"animals": "animal=1 AND wrong=0", "people": f"person_conf>={SEEN}", "vehicles": f"vehicle_conf>={SEEN}",
+ANIMAL, NAME = "(animal=1 OR named IS NOT NULL)", "COALESCE(named,species)"  # a name picked by hand wins over the model
+KINDS = {"animals": f"{ANIMAL} AND wrong=0", "people": f"person_conf>={SEEN}", "vehicles": f"vehicle_conf>={SEEN}",
          "wrong": "wrong=1", "all": "1=1"}
 # What family may see: animals, and nobody walking past in the same clip.
-FAMILY = f"status='done' AND animal=1 AND wrong=0 AND COALESCE(person_conf,0)<{SEEN}"
+FAMILY = f"status='done' AND {ANIMAL} AND wrong=0 AND COALESCE(person_conf,0)<{SEEN}"
 fetching = defaultdict(threading.Lock)
 turns = asyncio.Semaphore(4)  # copying from a camera is slow; keep it from blocking the rest of the page
 
@@ -37,9 +38,13 @@ def _label(camera):
     return config.CAMERA_LABELS.get(camera, camera)
 
 
+def _is_animal(e):
+    return bool(e["animal"] or e["named"])
+
+
 def _public(e):
     return {"id": e["id"], "camera": _label(e["camera"]), "start": e["start_local"], "seconds": e["end_ts"] - e["start_ts"],
-            "animal": bool(e["animal"]), "species": e["species"], "score": e["species_score"], "conf": e["animal_conf"],
+            "animal": _is_animal(e), "species": e["named"] or e["species"], "score": None if e["named"] else e["species_score"], "named": bool(e["named"]), "conf": e["animal_conf"],
             "person": (e["person_conf"] or 0) >= SEEN, "vehicle": (e["vehicle_conf"] or 0) >= SEEN,
             "still": bool(e["still"]), "saved": bool(e["clip"]), "wrong": bool(e["wrong"])}
 
@@ -47,7 +52,7 @@ def _public(e):
 def _filters(request):
     q = request.query_params
     where, args = [FAMILY if _family(request) else "status='done'", KINDS.get(q.get("kind", "animals"), KINDS["animals"])], []
-    for key, column in (("camera", "camera"), ("species", "species")):
+    for key, column in (("camera", "camera"), ("species", NAME)):
         if q.get(key):
             where.append(f"{column}=?")
             args.append(q[key])
@@ -82,23 +87,23 @@ def days(request):
     """Every day with matching clips, newest first, for the jump bar."""
     where, args = _filters(request)
     out = {}
-    for r in _rows(f"SELECT substr(start_local,1,10) day, species, COUNT(*) n FROM events WHERE {' AND '.join(where)} "
-                   "GROUP BY day, species ORDER BY day DESC, n DESC", args):
+    for r in _rows(f"SELECT substr(start_local,1,10) day, {NAME} name, COUNT(*) n FROM events WHERE {' AND '.join(where)} "
+                   "GROUP BY day, name ORDER BY day DESC, n DESC, name", args):
         d = out.setdefault(r["day"], {"day": r["day"], "clips": 0, "species": []})
         d["clips"] += r["n"]
-        if r["species"]:
-            d["species"].append(r["species"])
+        if r["name"]:
+            d["species"].append(r["name"])
     return JSONResponse({"days": list(out.values())})
 
 
 def status(request):
     if _family(request):  # no camera messages: they can name addresses on the home network
         n = {r["camera"]: r["n"] for r in _rows(f"SELECT camera, COUNT(*) n FROM events WHERE {FAMILY} GROUP BY camera")}
-        species = _rows(f"SELECT species name, COUNT(*) n FROM events WHERE {FAMILY} GROUP BY species ORDER BY n DESC")
+        species = _rows(f"SELECT {NAME} name, COUNT(*) n FROM events WHERE {FAMILY} GROUP BY name ORDER BY n DESC")
         return JSONResponse({"cameras": [{"name": c, "label": _label(c), "ok": True, "animals": n.get(c, 0)} for c in config.CAMERAS],
                              "species": species})
-    counts = _rows("SELECT camera, SUM(status='done') done, SUM(status IN ('pending','working')) waiting, SUM(status='failed') failed, "
-                   "SUM(animal=1 AND wrong=0) animals, MIN(CASE WHEN status='done' THEN start_local END) back_to FROM events GROUP BY camera")
+    counts = _rows(f"SELECT camera, SUM(status='done') done, SUM(status IN ('pending','working')) waiting, SUM(status='failed') failed, "
+                   f"SUM({ANIMAL} AND wrong=0) animals, MIN(CASE WHEN status='done' THEN start_local END) back_to FROM events GROUP BY camera")
     notes = {r["name"]: r for r in _rows("SELECT * FROM cameras")}
     by = {r["camera"]: r for r in counts}
     cams = []
@@ -106,7 +111,7 @@ def status(request):
         r, n = by.get(name, {}), notes.get(name)
         cams.append({"name": name, "label": _label(name), "ok": bool(n["ok"]) if n else True, "message": n["message"] if n else "starting",
                      **{k: r.get(k) or 0 for k in ("done", "waiting", "failed", "animals")}, "back_to": r.get("back_to")})
-    species = _rows("SELECT species name, COUNT(*) n FROM events WHERE animal=1 AND wrong=0 GROUP BY species ORDER BY n DESC")
+    species = _rows(f"SELECT {NAME} name, COUNT(*) n FROM events WHERE status='done' AND {ANIMAL} AND wrong=0 GROUP BY name ORDER BY n DESC")
     return JSONResponse({"cameras": cams, "species": species})
 
 
@@ -131,7 +136,7 @@ def _clip_path(e):
 
 def _small_path(e):
     """Small copies of saved animal clips are kept; the rest share the cache."""
-    return config.DATA / "small" / f"{e['id']}.mp4" if e["animal"] and e["clip"] else config.DATA / "cache" / f"{e['id']}-small.mp4"
+    return config.DATA / "small" / f"{e['id']}.mp4" if _is_animal(e) and e["clip"] else config.DATA / "cache" / f"{e['id']}-small.mp4"
 
 
 def _wanted(request, e):
@@ -208,6 +213,28 @@ def mark(request):
     return JSONResponse({"ok": True})
 
 
+def name(request):
+    """Set the animal's name by hand. An empty name goes back to what the model said."""
+    if _family(request):
+        return JSONResponse({"error": "not allowed"}, 403)
+    e = _event(request)
+    if not e or e["status"] != "done":
+        return JSONResponse({"error": "no such event"}, 404)
+    wanted = " ".join(request.query_params.get("name", "").split()).lower()  # the model's names are lower case too
+    if len(wanted) > 40:
+        return JSONResponse({"error": "that name is too long"}, 400)
+    with fetching[e["id"]]:
+        kept, cached = e["clip"], config.DATA / "cache" / f"{e['id']}.mp4"
+        if wanted and not kept and cached.exists():  # keep it like any other animal clip
+            kept = f"clips/named/{e['id']}.mp4"
+            (config.DATA / kept).parent.mkdir(parents=True, exist_ok=True)
+            cached.rename(config.DATA / kept)
+        with store.db() as con:
+            con.execute("UPDATE events SET named=?, clip=?, wrong=CASE WHEN ? THEN 0 ELSE wrong END WHERE id=?",
+                        (wanted or None, kept, bool(wanted), e["id"]))
+    return JSONResponse(_public(_event(request)))
+
+
 async def home(request):
     page = (Path(__file__).parent / "static" / "index.html").read_text()
     if _family(request):
@@ -242,4 +269,5 @@ app = auth.Gate(Starlette(routes=[
     Route("/api/events/{id:int}/clip", clip),
     Route("/api/events/{id:int}/fetch", fetch, methods=["POST"]),
     Route("/api/events/{id:int}/mark", mark, methods=["POST"]),
+    Route("/api/events/{id:int}/name", name, methods=["POST"]),
 ]))

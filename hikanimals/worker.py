@@ -153,7 +153,7 @@ def tidy():
         try:
             if config.KEEP_CLIPS == "all" and config.KEEP_DAYS:
                 with store.db() as con:
-                    old = con.execute("SELECT id, clip FROM events WHERE clip IS NOT NULL AND animal=0 AND start_ts<?",
+                    old = con.execute("SELECT id, clip FROM events WHERE clip IS NOT NULL AND animal=0 AND named IS NULL AND start_ts<?",
                                       (time.time() - config.KEEP_DAYS * 86400,)).fetchall()
                     for row in old:
                         (config.DATA / row["clip"]).unlink(missing_ok=True)

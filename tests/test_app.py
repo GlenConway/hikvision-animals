@@ -304,7 +304,7 @@ def test_nothing_without_signing_in(outside):
     for path in auth.PUBLIC - {"/login"}:
         assert c.get(path).status_code == 200 and len(c.get(path).content) > 100, path
     assert set(web.ICONS) == auth.PUBLIC - {"/login"}
-    for path in ("/api/events/1/fetch", "/api/events/1/mark?wrong=1", "/logout"):
+    for path in ("/api/events/1/fetch", "/api/events/1/mark?wrong=1", "/api/events/1/name?name=cat", "/logout"):
         assert c.post(path).status_code == 401, path
     good = auth.make_token("family")
     role, expires, mark = good.split(".")
@@ -362,4 +362,41 @@ def test_family_sees_animal_clips_only(outside):
         assert family.post(f"/api/events/{i}/fetch").status_code == 404
     assert family.get(f"/api/events/{ids[0]}/still").status_code == 200
     assert family.post(f"/api/events/{ids[0]}/mark?wrong=1").status_code == 403
+    assert family.post(f"/api/events/{ids[0]}/name?name=dog").status_code == 403 and row(ids[0])["named"] is None
     assert "192.168" not in family.get("/api/status").text + family.post(f"/api/events/{ids[0]}/fetch").text
+
+
+def test_naming_by_hand(outside, monkeypatch):
+    store.add_events("Garage 1", [ev(0), ev(10), ev(20)], AST)
+    with store.db() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM events ORDER BY start_ts")]
+        con.execute("UPDATE events SET status='done', animal=1, species='unidentified animal', species_score=.42, wrong=1 WHERE id=?", (ids[0],))
+        con.execute("UPDATE events SET status='done', animal=0 WHERE id=?", (ids[1],))
+    (config.DATA / "cache").mkdir(exist_ok=True)
+    (config.DATA / f"cache/{ids[1]}.mp4").write_bytes(b"video")
+    c = TestClient(web.app, base_url=HOME)
+
+    def rename(i, name):
+        return c.post(f"/api/events/{ids[i]}/name", params={"name": name})
+    got = rename(0, "  Siamese   Cat ").json()
+    assert (got["species"], got["score"], got["named"], got["wrong"]) == ("siamese cat", None, True, False)
+    assert rename(1, "mule deer").json()["animal"]  # the model saw nothing here
+    assert row(ids[1])["clip"] and (config.DATA / row(ids[1])["clip"]).read_bytes() == b"video"
+    assert rename(2, "cat").status_code == 404 and rename(0, "x" * 41).status_code == 400
+    monkeypatch.setattr(config, "SPECIES_NAMES", {"mule deer": "white-tailed deer"})
+    store.setup()  # a restart leaves names picked by hand alone
+    assert [e["species"] for e in c.get("/api/events?species=siamese cat").json()["events"]] == ["siamese cat"]
+    assert c.get("/api/events?species=unidentified animal").json()["events"] == []
+    assert c.get("/api/days").json()["days"][0]["species"] == ["mule deer", "siamese cat"]
+    s = c.get("/api/status").json()
+    assert s["cameras"][0]["animals"] == 2 and {x["name"] for x in s["species"]} == {"mule deer", "siamese cat"}
+    assert len(outside("family password").get("/api/events").json()["events"]) == 2
+    assert rename(0, "").json()["species"] == "unidentified animal" and not rename(1, "").json()["animal"]
+
+
+def test_a_database_from_an_earlier_version_gets_the_new_column():
+    with store.db() as con:
+        con.execute("ALTER TABLE events DROP COLUMN named")
+    store.setup()
+    store.add_events("Garage 1", [ev(0)], AST)
+    assert store.claim("Garage 1")["named"] is None

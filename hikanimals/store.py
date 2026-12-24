@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS events (
   animal INTEGER, animal_conf REAL, species TEXT, species_score REAL,
   person_conf REAL, vehicle_conf REAL, moved INTEGER,
   still TEXT, clip TEXT, wrong INTEGER NOT NULL DEFAULT 0, checked_ts INTEGER,
+  named TEXT,                                           -- name picked by hand; used in place of species
   UNIQUE (camera, start_ts));
 CREATE INDEX IF NOT EXISTS by_status ON events (camera, status, start_ts);
 CREATE INDEX IF NOT EXISTS by_start ON events (start_ts);
@@ -44,6 +45,8 @@ def setup():
     with db() as con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        if "named" not in [r["name"] for r in con.execute("PRAGMA table_info(events)")]:  # made by an earlier version
+            con.execute("ALTER TABLE events ADD COLUMN named TEXT")
         # Interrupted last time. The try was counted, so a clip that crashes the worker is put off, not repeated at once.
         con.execute("UPDATE events SET status='pending', next_try=?+300*(tries-1) WHERE status='working'", (int(time.time()),))
         con.execute("DELETE FROM cameras")

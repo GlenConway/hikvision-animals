@@ -8,7 +8,7 @@
 <style>
 :root { color-scheme: light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --dim:#5d685f; --line:#d9ddd4; --accent:#2f6b45; --on:#fff; --bad:#a93a1c }
 @media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
-* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong, html:not([data-login]) #out { display:none !important }
+* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong, [data-family] #name, [data-family] #naming, html:not([data-login]) #out { display:none !important }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
 header, main { max-width:1560px; margin:auto; padding:16px 52px }
 
@@ -47,6 +47,7 @@ dialog::backdrop { background:#000a }
 #visit { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px } #visit button { font-size:.88rem; padding:5px 10px; min-height:36px }
 #visit [aria-current] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) }
 @media (max-width:700px) { dialog { width:100vw; max-width:100vw; border-radius:0 } .info { padding:12px } .info > div { flex-basis:100% } .info > button { flex:1 1 auto } }
+#naming { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px; margin:0 } #naming input { flex:1 1 200px; min-width:0 } #naming p { flex-basis:100%; margin:0 }
 .go { background:var(--accent); color:var(--on); border-color:transparent }
 </style>
 </head>
@@ -70,7 +71,9 @@ dialog::backdrop { background:#000a }
 <dialog id="viewer" aria-labelledby="vtitle">
   <div class="stage" id="stage"></div>
   <div class="info"><div><h2 id="vtitle"></h2><p id="vmeta"></p></div>
-    <button id="newer">Newer</button><button id="older">Older</button><button id="size"></button><button id="wrong"></button><button id="close" class="go">Close</button>
+    <button id="newer">Newer</button><button id="older">Older</button><button id="size"></button><button id="name">Name the animal</button><button id="wrong"></button><button id="close" class="go">Close</button>
+    <form id="naming" hidden><input id="pick" list="names" maxlength="40" autocomplete="off" aria-label="Name of the animal" placeholder="Cat, raccoon, white-tailed deer…"><datalist id="names"></datalist>
+      <button class="go">Save name</button><button type="button" id="unname">Use the model's name</button><p class="bad" id="nameerror" role="alert" hidden></p></form>
     <div id="visit" aria-label="Clips from this visit"></div></div>
 </dialog>
 <script>
@@ -203,12 +206,17 @@ $("newest").onclick = () => { picked = ""; load(true) }
 
 // Phones get the smaller copy unless told otherwise.
 let small = localStorage.small ? localStorage.small === "1" : matchMedia("(pointer: coarse), (max-width: 700px)").matches
+// The part of the viewer that changes when a clip is named.
+function describe(e) {
+  $("vtitle").textContent = title(e)
+  $("vmeta").textContent = `${day(e.start)}, ${time(e.start)} · ${e.camera}` + (e.animal && e.score ? ` · ${Math.round(e.score * 100)}% sure` : e.named ? " · named by hand" : "")
+  $("naming").hidden = true; $("wrong").hidden = !e.animal || e.named; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong"
+}
 async function open(i) {
   const q = small ? "?small=1" : ""
   $("size").textContent = small ? "Full quality" : "Smaller copy"
   at = i; const e = shown[i], stage = $("stage")
-  $("vtitle").textContent = title(e)
-  $("vmeta").textContent = `${day(e.start)}, ${time(e.start)} · ${e.camera}` + (e.animal && e.score ? ` · ${Math.round(e.score * 100)}% sure` : "")
+  describe(e)
   const { clips } = e.visit
   $("visit").hidden = clips.length < 2
   $("visit").replaceChildren(...clips.map(j => {
@@ -217,7 +225,6 @@ async function open(i) {
     return b
   }))
   $("newer").disabled = i === 0; $("older").disabled = i === shown.length - 1
-  $("wrong").hidden = !e.animal; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong"
   stage.replaceChildren(el("p", { textContent: e.saved ? (small ? "Getting the smaller copy…" : "Loading…") : "Copying the clip from the camera. This takes 10 to 30 seconds." }))
   if (!$("viewer").open) $("viewer").showModal()
   let error = "The service did not answer."
@@ -251,6 +258,7 @@ async function status() {
       `${c.animals} animal clip${c.animals === 1 ? "" : "s"}` + (c.done === undefined ? "" : `, ${c.done.toLocaleString()} checked, ${c.waiting.toLocaleString()} waiting`) + (c.failed ? `, ${c.failed} failed` : ""),
       ...(c.ok ? [] : [el("div", { className: "bad", textContent: c.message })]))))
     fill(form.camera, s.cameras.map(c => [c.name, c.label])); fill(form.species, s.species.map(x => [x.name, `${x.name} (${x.n})`]))
+    $("names").replaceChildren(...s.species.filter(x => x.name !== "unidentified animal").map(x => new Option("", x.name)))
   } catch {}
 }
 function fill(sel, items) {
@@ -265,6 +273,27 @@ $("size").onclick = () => { small = !small; localStorage.small = small ? "1" : "
 $("newer").onclick = () => open(at - 1); $("older").onclick = () => open(at + 1); $("close").onclick = () => $("viewer").close()
 $("viewer").onclose = () => { at = -1; asking?.abort(); $("stage").replaceChildren() }
 $("wrong").onclick = async () => { const e = shown[at]; const r = await fetch(`api/events/${e.id}/mark?wrong=${e.wrong ? 0 : 1}`, { method: "POST" }); if (r.ok) { e.wrong = !e.wrong; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong" } }
+$("name").onclick = () => {
+  const e = shown[at]
+  $("naming").hidden = !$("naming").hidden; $("nameerror").hidden = true; $("unname").hidden = !e.named; $("pick").value = e.named ? e.species : ""
+  if (!$("naming").hidden) $("pick").focus()
+}
+async function rename(name) {
+  const i = at, e = shown[i]
+  let error = "The service did not answer."
+  try {
+    const r = await fetch(`api/events/${e.id}/name?` + new URLSearchParams({ name }), { method: "POST" })
+    if (r.status === 401) return location.assign("login")
+    const data = await r.json()
+    if (r.ok) { Object.assign(e, data); error = "" } else error = data.error
+  } catch {}
+  if (!error) { const old = e.visit.card; e.visit.card = card(e.visit); old.replaceWith(e.visit.card); status(); listDays() }
+  if (at !== i) return
+  $("nameerror").textContent = error; $("nameerror").hidden = !error
+  if (!error) { describe(e); $("name").focus() }
+}
+$("naming").onsubmit = ev => { ev.preventDefault(); const name = $("pick").value.trim(); name ? rename(name) : $("pick").focus() }
+$("unname").onclick = () => rename("")
 status(); load(true); setInterval(refresh, 15000); document.addEventListener("visibilitychange", refresh)
 $("fresh").onclick = () => { scrollTo(0, 0); picked = ""; load(true) }
 </script>
