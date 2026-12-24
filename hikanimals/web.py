@@ -37,8 +37,7 @@ def _public(e):
             "still": bool(e["still"]), "saved": bool(e["clip"]), "wrong": bool(e["wrong"])}
 
 
-def events(request):
-    q = request.query_params
+def _filters(q):
     where, args = ["status='done'", KINDS.get(q.get("kind", "animals"), KINDS["animals"])], []
     for key, column in (("camera", "camera"), ("species", "species")):
         if q.get(key):
@@ -47,6 +46,15 @@ def events(request):
     if q.get("day"):
         where.append("substr(start_local,1,10)=?")
         args.append(q["day"])
+    return where, args
+
+
+def events(request):
+    q = request.query_params
+    where, args = _filters(q)
+    if q.get("from"):  # start at this day and go back in time
+        where.append("substr(start_local,1,10)<=?")
+        args.append(q["from"])
     if q.get("before", "").count(":") == 1:
         ts, last = q["before"].split(":")
         if ts.isdigit() and last.isdigit():
@@ -56,6 +64,19 @@ def events(request):
     more = len(rows) > PAGE
     rows = rows[:PAGE]
     return JSONResponse({"events": [_public(e) for e in rows], "next": f"{rows[-1]['start_ts']}:{rows[-1]['id']}" if more else None})
+
+
+def days(request):
+    """Every day with matching clips, newest first, for the jump bar."""
+    where, args = _filters(request.query_params)
+    out = {}
+    for r in _rows(f"SELECT substr(start_local,1,10) day, species, COUNT(*) n FROM events WHERE {' AND '.join(where)} "
+                   "GROUP BY day, species ORDER BY day DESC, n DESC", args):
+        d = out.setdefault(r["day"], {"day": r["day"], "clips": 0, "species": []})
+        d["clips"] += r["n"]
+        if r["species"]:
+            d["species"].append(r["species"])
+    return JSONResponse({"days": list(out.values())})
 
 
 def status(request):
@@ -162,6 +183,7 @@ app = Starlette(routes=[
     Route("/", home),
     Route("/healthz", healthz),
     Route("/api/events", events),
+    Route("/api/days", days),
     Route("/api/status", status),
     Route("/api/events/{id:int}/still", still),
     Route("/api/events/{id:int}/clip", clip),

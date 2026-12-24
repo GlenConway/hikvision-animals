@@ -242,3 +242,15 @@ def test_page_after_page():
     one = c.get("/api/events").json()
     two = c.get("/api/events", params={"before": one["next"]}).json()
     assert len(one["events"]) == web.PAGE and len(two["events"]) == 5 and two["next"] is None
+
+
+def test_jump_bar_days():
+    store.add_events("Garage 1", [ev(0), ev(5), ev(9), ev(26 * 60)], AST)
+    with store.db() as con:
+        con.execute("UPDATE events SET status='done', animal=1, species='cat'")
+        con.execute("UPDATE events SET species='raccoon' WHERE id=(SELECT MIN(id) FROM events)")
+    c = TestClient(web.app)
+    days = c.get("/api/days").json()["days"]
+    assert days == [{"day": "2026-12-01", "clips": 1, "species": ["cat"]}, {"day": "2026-11-30", "clips": 3, "species": ["cat", "raccoon"]}]
+    assert [d["clips"] for d in c.get("/api/days?species=raccoon").json()["days"]] == [1]
+    assert len(c.get("/api/events?from=2026-11-30").json()["events"]) == 3

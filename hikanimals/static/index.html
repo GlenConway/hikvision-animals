@@ -9,9 +9,10 @@
 @media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
 * { box-sizing:border-box } [hidden] { display:none !important }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
-header, main { max-width:1500px; margin:auto; padding:16px 20px }
+header, main { max-width:1560px; margin:auto; padding:16px 52px }
+@media (max-width:700px) { header, main { padding:16px 40px 16px 16px } }
 h1 { font-size:1.35rem; margin:0 0 6px }
-h2 { font-size:1rem; margin:22px 0 10px }
+h2 { font-size:1rem; margin:22px 0 10px; scroll-margin-top:16px }
 .cams { display:flex; flex-wrap:wrap; gap:4px 28px; color:var(--dim); font-size:.9rem }
 .cams b { color:var(--ink) } .bad { color:var(--bad) }
 form { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px }
@@ -23,6 +24,15 @@ button { cursor:pointer } :focus-visible { outline:3px solid var(--accent); outl
 .card div { padding:9px 12px 11px } .card strong { display:block } .card strong::first-letter, dialog h2::first-letter { text-transform:uppercase }
 .card span { color:var(--dim); font-size:.88rem }
 #more { display:block; margin:24px auto } #empty { color:var(--dim); padding:40px 0 }
+#jump { position:fixed; right:0; top:50%; transform:translateY(-50%); z-index:2; display:flex; align-items:center }
+#ticks { order:2; display:flex; flex-direction:column; justify-content:center; gap:5px; min-height:0; padding:10px 7px; margin:0 8px 0 6px; border-radius:99px }
+#ticks i { width:14px; height:3px; border-radius:2px; background:var(--line) } #ticks .now { background:var(--ink) }
+#days { width:min(320px,calc(100vw - 56px)); max-height:min(70vh,560px); overflow-y:auto; overscroll-behavior:contain; padding:6px; background:var(--card); border:1px solid var(--line); border-radius:14px; box-shadow:0 8px 30px #0003 }
+#days p { margin:8px 10px 4px; font-size:.8rem; color:var(--dim) }
+#days button { display:flex; gap:10px; width:100%; border:0; background:none; text-align:left; padding:7px 10px; min-height:0 }
+#days button:hover { background:var(--bg) } #days [aria-current] { background:var(--line) }
+#days b { flex:0 0 4.6em; font-weight:600; white-space:nowrap } #days span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap } #days span::first-letter { text-transform:uppercase }
+@media (max-width:700px) { #ticks { margin:0 2px; padding:10px 5px } }
 dialog { width:min(1100px,96vw); max-height:96vh; border:0; border-radius:11px; padding:0; background:var(--card); color:var(--ink) }
 dialog::backdrop { background:#000a }
 .stage { background:#000; aspect-ratio:3/2; max-height:72vh; width:100%; display:grid; place-items:center; color:#fff }
@@ -47,7 +57,8 @@ dialog::backdrop { background:#000a }
     <button type="reset">Clear</button>
   </form>
 </header>
-<main><div id="list"></div><p id="empty" hidden></p><button id="more" hidden>Show more</button></main>
+<nav id="jump" aria-label="Jump to a day" hidden><button id="ticks" type="button" aria-label="Jump to a day" aria-expanded="false" aria-controls="days"></button><div id="days" hidden></div></nav>
+<main><button id="newest" type="button" hidden>Back to the newest clips</button><div id="list"></div><p id="empty" hidden></p><button id="more" hidden>Show more</button></main>
 <dialog id="viewer" aria-labelledby="vtitle">
   <div class="stage" id="stage"></div>
   <div class="info"><div><h2 id="vtitle"></h2><p id="vmeta"></p></div>
@@ -57,7 +68,7 @@ dialog::backdrop { background:#000a }
 <script>
 const $ = id => document.getElementById(id), form = $("filters")
 const GAP = 5 * 60000  // animal clips closer together than this are one visit
-let shown = [], visits = [], next = null, at = -1, run = 0, asking = null
+let shown = [], visits = [], next = null, from = "", at = -1, run = 0, asking = null
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
 const date = s => new Date(s + "Z"), fmt = (s, o) => date(s).toLocaleString([], { timeZone: "UTC", ...o })
 const time = s => fmt(s, { hour: "numeric", minute: "2-digit", second: "2-digit" })
@@ -79,7 +90,7 @@ function add(e) {
   const d = e.start.slice(0, 10)
   let grid = $("list").lastElementChild
   if (!grid || grid.dataset.day !== d) {
-    $("list").append(el("h2", { textContent: day(e.start) }), grid = el("div", { className: "grid" })); grid.dataset.day = d
+    $("list").append(el("h2", { id: "d" + d, tabIndex: -1, textContent: day(e.start) }), grid = el("div", { className: "grid" })); grid.dataset.day = d
   }
   grid.append(e.visit.card)
 }
@@ -97,21 +108,78 @@ function card({ clips }) {
       el("span", { textContent: n > 1 ? `${from === to ? from : `${from} to ${to}`} · ${cameras}` : `${time(first.start)} · ${first.camera} · ${first.seconds} s` })))
 }
 
-async function load(fresh) {
+async function load(fresh, start = "") {
   const mine = ++run
-  if (fresh) next = null
+  if (fresh) { next = null; from = start; listDays() }
   const q = new URLSearchParams([...new FormData(form)].filter(([, v]) => v))
   if (next) q.set("before", next)
+  else if (from) q.set("from", from)
   let data
   try { const r = await fetch("api/events?" + q); if (!r.ok) throw 0; data = await r.json() }
   catch { if (mine === run) { $("empty").hidden = false; $("empty").textContent = "Could not load the clips. Is the service running?" } return }
   if (mine !== run) return
   if (fresh) { shown = []; visits = []; $("list").replaceChildren() }
   data.events.forEach(add)
-  next = data.next; $("more").hidden = !next
+  $("newest").hidden = !from
+  next = data.next; mark(); $("more").hidden = !next
   $("empty").hidden = shown.length > 0
   $("empty").textContent = "No clips match yet. New ones appear here as they are checked."
 }
+
+// The bar on the right: one line per day with matching clips, loaded or not.
+let days = [], picked = "", closing
+const TICKS = 24
+async function listDays() {
+  const q = new URLSearchParams([...new FormData(form)].filter(([, v]) => v)), asked = String(q)
+  try {
+    const r = await fetch("api/days?" + q); if (!r.ok) return
+    const found = (await r.json()).days
+    if (asked !== String(new URLSearchParams([...new FormData(form)].filter(([, v]) => v)))) return
+    days = found
+  } catch { return }
+  $("jump").hidden = days.length < 2
+  $("ticks").replaceChildren(...Array.from({ length: Math.min(days.length, TICKS) }, () => el("i")))
+  let month = ""
+  $("days").replaceChildren(...days.flatMap(d => {
+    const at = d.day + "T00:00:00", m = fmt(at, { month: "long", year: "numeric" }), known = d.species.filter(s => s !== "unidentified animal")
+    const b = el("button", { type: "button", onclick: () => jump(d.day) }, el("b", { textContent: fmt(at, { weekday: "short", day: "numeric" }) }),
+      el("span", { textContent: ["animals", "wrong"].includes(form.kind.value) ? several(known.length ? known : d.species) : `${d.clips} clip${d.clips === 1 ? "" : "s"}` }))
+    b.dataset.day = d.day
+    const head = m === month ? [] : [el("p", { textContent: m })]
+    month = m
+    return [...head, b]
+  }))
+  mark()
+}
+function mark() {
+  const heads = [...document.querySelectorAll("#list h2")]
+  const now = picked || (heads.filter(h => h.getBoundingClientRect().top < 120).at(-1) || heads[0])?.id.slice(1)
+  const i = days.findIndex(d => d.day === now), ticks = [...$("ticks").children]
+  const on = i < 0 ? -1 : days.length <= TICKS ? i : Math.round(i * (TICKS - 1) / (days.length - 1))
+  ticks.forEach((t, j) => t.classList.toggle("now", j === on))
+  for (const b of $("days").querySelectorAll("button")) b.dataset.day === now ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")
+}
+function showDays(yes) {
+  clearTimeout(closing)
+  if ($("days").hidden === !yes) return
+  $("days").hidden = !yes; $("ticks").setAttribute("aria-expanded", yes)
+  if (yes) $("days").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" })
+}
+async function jump(d) {
+  showDays(false); picked = d
+  if (!$("d" + d)) { await load(true, d === days[0]?.day ? "" : d); scrollTo(0, 0) }
+  else $("d" + d).scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })
+  $("d" + d)?.focus({ preventScroll: true }); mark()
+}
+$("jump").onpointerenter = e => { if (e.pointerType === "mouse") showDays(true) }
+$("jump").onpointerleave = e => { if (e.pointerType === "mouse") closing = setTimeout(showDays, 250, false) }
+$("jump").addEventListener("focusout", e => { if (e.relatedTarget && !$("jump").contains(e.relatedTarget)) showDays(false) })
+$("ticks").onclick = e => showDays(e.pointerType === "mouse" || $("days").hidden)
+document.addEventListener("pointerdown", e => { if (!$("jump").contains(e.target)) showDays(false) })
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("days").hidden) { showDays(false); $("ticks").focus() } })
+for (const kind of ["wheel", "touchmove", "keydown"]) addEventListener(kind, () => { picked = "" }, { passive: true })
+addEventListener("scroll", () => requestAnimationFrame(mark), { passive: true })
+$("newest").onclick = () => { picked = ""; load(true) }
 
 async function open(i) {
   at = i; const e = shown[i], stage = $("stage")
@@ -150,13 +218,13 @@ function fill(sel, items) {
   sel.replaceChildren(sel.options[0], ...items.map(([v, t]) => new Option(t, v))); sel.value = keep
   if (sel.selectedIndex < 0) sel.selectedIndex = 0
 }
-form.onchange = e => { if (e.target === form.species && form.species.value) form.kind.value = "animals"; if (e.target === form.kind && form.kind.value !== "animals") form.species.value = ""; load(true) }
-form.onreset = () => setTimeout(() => load(true)); form.onsubmit = e => e.preventDefault()
+form.onchange = e => { if (e.target === form.species && form.species.value) form.kind.value = "animals"; if (e.target === form.kind && form.kind.value !== "animals") form.species.value = ""; picked = ""; load(true) }
+form.onreset = () => setTimeout(() => { picked = ""; load(true) }); form.onsubmit = e => e.preventDefault()
 $("more").onclick = () => load(false)
 $("newer").onclick = () => open(at - 1); $("older").onclick = () => open(at + 1); $("close").onclick = () => $("viewer").close()
 $("viewer").onclose = () => { at = -1; asking?.abort(); $("stage").replaceChildren() }
 $("wrong").onclick = async () => { const e = shown[at]; const r = await fetch(`api/events/${e.id}/mark?wrong=${e.wrong ? 0 : 1}`, { method: "POST" }); if (r.ok) { e.wrong = !e.wrong; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong" } }
-status(); load(true); setInterval(status, 15000)
+status(); load(true); setInterval(() => { status(); if ($("days").hidden) listDays() }, 15000)
 </script>
 </body>
 </html>
