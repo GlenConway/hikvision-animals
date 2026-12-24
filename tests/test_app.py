@@ -298,6 +298,9 @@ def test_nothing_without_signing_in(outside):
     assert c.get("/").headers["location"] == "login" and c.get("/login").status_code == 200
     for path in ("/api/events", "/api/days", "/api/status", "/api/events/1/still", "/api/events/1/clip", "/healthz", "/login/", "/nope"):
         assert c.get(path).status_code == 401, path
+    for path in auth.PUBLIC - {"/login"}:
+        assert c.get(path).status_code == 200 and len(c.get(path).content) > 100, path
+    assert set(web.ICONS) == auth.PUBLIC - {"/login"}
     for path in ("/api/events/1/fetch", "/api/events/1/mark?wrong=1", "/logout"):
         assert c.post(path).status_code == 401, path
     good = auth.make_token("family")

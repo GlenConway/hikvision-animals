@@ -17,6 +17,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import config
 
+PUBLIC = {"/login", "/icon.svg", "/icon-180.png", "/icon-512.png", "/site.webmanifest"}
 COOKIE = "__Host-wildlife"  # browsers only accept this name over HTTPS, for this exact host
 DAYS = 180
 TRIES, WINDOW = 5, 15 * 60  # wrong passwords per address
@@ -26,6 +27,7 @@ failures = defaultdict(list)  # address -> times; "" holds all of them
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="icon-180.png"><link rel="manifest" href="site.webmanifest"><meta name="theme-color" content="#2f6b45">
 <style>
 :root { color-scheme:light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --line:#8b968d; --accent:#2f6b45; --on:#fff; --bad:#a93a1c }
 @media (prefers-color-scheme:dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --line:#6d786f; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
@@ -170,7 +172,7 @@ class Gate:
 
         request = Request(scope)
         role, path = read_token(request.cookies.get(COOKIE)), scope["path"]
-        if role or path == "/login":
+        if role or path in PUBLIC:
             return await self.app(scope | {"role": role, "signed_in": True}, receive, guarded)
         answer = RedirectResponse("login", 303, {"Cache-Control": "no-store"}) if path == "/" else JSONResponse({"error": "sign in first"}, 401)
         await answer(scope, receive, guarded)

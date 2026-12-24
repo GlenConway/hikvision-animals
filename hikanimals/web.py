@@ -213,6 +213,14 @@ async def home(request):
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
+ICONS = {"/icon.svg": "image/svg+xml", "/icon-180.png": "image/png", "/icon-512.png": "image/png", "/site.webmanifest": "application/manifest+json"}
+
+
+async def icon(request):
+    path = request.scope["path"]
+    return FileResponse(Path(__file__).parent / "static" / path[1:], media_type=ICONS[path], headers={"Cache-Control": "max-age=86400"})
+
+
 async def healthz(request):
     return JSONResponse({"ok": True})
 
@@ -222,6 +230,7 @@ app = auth.Gate(Starlette(routes=[
     Route("/logout", auth.logout, methods=["POST"]),
     Route("/", home),
     Route("/healthz", healthz),
+    *(Route(p, icon) for p in ICONS),
     Route("/api/events", events),
     Route("/api/days", days),
     Route("/api/status", status),
