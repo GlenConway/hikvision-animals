@@ -10,6 +10,10 @@ Goes through the motion recordings on Hikvision cameras, finds the clips with an
 
 Port 8090 has no login, and it can play anything recorded on the cameras. Keep it on the home network.
 
+## Zooming in
+
+Turn the mouse wheel, pinch, double-click or use the + and − buttons, then drag to move around. The keys +, −, 0 and the arrows work too. "Full quality" has the most detail.
+
 ## Naming an animal yourself
 
 Open a clip and choose "Name the animal". Your name replaces the model's on the page and in the filters, and it survives a restart. This also works on a clip where the model saw no animal. "Use the model's name" undoes it.
