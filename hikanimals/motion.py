@@ -133,15 +133,25 @@ def crops(clip: Path, work: Path, seconds: float, limit: int):
     return out, moved
 
 
+def to_small(clip: Path, dest: Path):
+    """1080p copy for phones, about a fifth of the size."""
+    _write(dest, "-i", clip, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=-2:'min(1080,ih)'", "-c:v", "libx264", "-preset", "veryfast",
+           "-crf", "26", "-maxrate", "3M", "-bufsize", "6M", "-pix_fmt", "yuv420p", "-c:a", "aac")
+
+
+def _write(dest, *args):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_suffix(".part.mp4")
+    r = ffmpeg(*args, "-movflags", "+faststart", part)
+    if r.returncode or not part.exists():
+        part.unlink(missing_ok=True)
+        raise ClipError("could not make an MP4: " + r.stderr.decode(errors="replace").strip()[-200:])
+    part.replace(dest)
+
+
 def to_mp4(clip: Path, dest: Path):
     """Browser-playable copy. H.264 is copied as is; anything else (H.265) is converted."""
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
                         "-of", "csv=p=0", str(clip)], capture_output=True, text=True, timeout=60)
     video = ["-c:v", "copy"] if r.stdout.strip().startswith("h264") else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"]
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_suffix(".part.mp4")
-    r = ffmpeg("-i", clip, "-map", "0:v:0", "-map", "0:a:0?", *video, "-c:a", "aac", "-movflags", "+faststart", part)
-    if r.returncode or not part.exists():
-        part.unlink(missing_ok=True)
-        raise ClipError("could not make an MP4: " + r.stderr.decode(errors="replace").strip()[-200:])
-    part.replace(dest)
+    _write(dest, "-i", clip, "-map", "0:v:0", "-map", "0:a:0?", *video, "-c:a", "aac")

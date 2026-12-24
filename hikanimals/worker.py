@@ -134,6 +134,11 @@ def check(detector, event, clip, tmp):
     if result["animal"] or config.KEEP_CLIPS == "all":
         saved = f"clips/{place}.mp4"
         motion.to_mp4(clip, config.DATA / saved)
+    if result["animal"]:
+        try:
+            motion.to_small(config.DATA / saved, config.DATA / "small" / f"{event['id']}.mp4")
+        except Exception as e:  # the page makes it when it is asked for
+            log.warning("%s %s: no small copy: %s", event["camera"], event["start_local"], e)
     store.finish(event, animal=int(result["animal"]), animal_conf=result["animal_conf"],
                  species=result["species"] if result["animal"] else None,
                  species_score=result["species_score"] if result["animal"] else None,

@@ -111,39 +111,56 @@ def _clip_path(e):
     return config.DATA / "cache" / f"{e['id']}.mp4"
 
 
+def _small_path(e):
+    """Small copies of saved animal clips are kept; the rest share the cache."""
+    return config.DATA / "small" / f"{e['id']}.mp4" if e["animal"] and e["clip"] else config.DATA / "cache" / f"{e['id']}-small.mp4"
+
+
+def _wanted(request, e):
+    return _small_path(e) if request.query_params.get("small") == "1" else _clip_path(e)
+
+
 def clip(request):
     e = _event(request)
-    path = _clip_path(e) if e else None
+    path = _wanted(request, e) if e else None
     if not path or not path.exists():
         return JSONResponse({"error": "clip not here yet"}, 404)
     return FileResponse(path, media_type="video/mp4")
 
 
-def _fetch(e):
-    path = _clip_path(e)
+def _fetch(e, small):
     with fetching[e["id"]]:
+        path = _small_path(e) if small else _clip_path(e)
         if path.exists():
             path.touch()  # keeps recently watched clips in the cache
             return
-        if e["camera"] not in config.CAMERAS:
-            raise CameraError("this camera is no longer configured")
-        note = _rows("SELECT * FROM cameras WHERE name=?", (e["camera"],))
-        if note and not note[0]["ok"] and "refused the login" in note[0]["message"]:
-            raise CameraError(note[0]["message"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory() as t:
-            raw = Path(t) / "clip.mpg"
-            try:
-                Camera(e["camera"], config.CAMERAS[e["camera"]]).download(e["uri"], raw)
-            except LoginRefused as x:
-                store.note(e["camera"], str(x), ok=False)
-                raise
-            motion.to_mp4(raw, path)
+        if not _clip_path(e).exists():
+            _copy(e, _clip_path(e))
+        if small:
+            motion.to_small(_clip_path(e), path)
         kept = 0
-        for f in sorted(path.parent.glob("*.mp4"), key=lambda f: -f.stat().st_mtime):
+        for f in sorted((config.DATA / "cache").glob("*.mp4"), key=lambda f: -f.stat().st_mtime):
             kept += f.stat().st_size
             if kept > config.CACHE_GB * 1e9 and f != path:
                 f.unlink(missing_ok=True)
+
+
+def _copy(e, path):
+    """Copy a clip from the camera."""
+    if e["camera"] not in config.CAMERAS:
+        raise CameraError("this camera is no longer configured")
+    note = _rows("SELECT * FROM cameras WHERE name=?", (e["camera"],))
+    if note and not note[0]["ok"] and "refused the login" in note[0]["message"]:
+        raise CameraError(note[0]["message"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as t:
+        raw = Path(t) / "clip.mpg"
+        try:
+            Camera(e["camera"], config.CAMERAS[e["camera"]]).download(e["uri"], raw)
+        except LoginRefused as x:
+            store.note(e["camera"], str(x), ok=False)
+            raise
+        motion.to_mp4(raw, path)
 
 
 async def fetch(request):
@@ -152,12 +169,12 @@ async def fetch(request):
     if not e:
         return JSONResponse({"error": "no such event"}, 404)
     try:
-        if _clip_path(e).exists():
+        if _wanted(request, e).exists():
             return JSONResponse({"ok": True})
         async with turns:
             if await request.is_disconnected():  # moved on to another clip while waiting
                 return JSONResponse({"error": "no longer wanted"}, 499)
-            await run_in_threadpool(_fetch, e)
+            await run_in_threadpool(_fetch, e, request.query_params.get("small") == "1")
     except (CameraError, motion.ClipError, OSError) as x:
         return JSONResponse({"error": str(x)}, 502)
     return JSONResponse({"ok": True})

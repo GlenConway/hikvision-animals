@@ -227,6 +227,10 @@ def test_mp4_and_page(clip):
     assert c.post(f"/api/events/{ids[0]}/fetch").json() == {"ok": True}
     part = c.get(f"/api/events/{ids[0]}/clip", headers={"Range": "bytes=0-99"})
     assert part.status_code == 206 and len(part.content) == 100  # Safari needs this
+    small = f"/api/events/{ids[0]}/clip?small=1"
+    assert c.get(small).status_code == 404  # made on request
+    assert c.post(f"/api/events/{ids[0]}/fetch?small=1").json() == {"ok": True}
+    assert c.get(small).status_code == 200 and (config.DATA / f"small/{ids[0]}.mp4").exists()
     assert c.post(f"/api/events/{ids[1]}/fetch").status_code == 502  # camera is not there
     c.post(f"/api/events/{ids[0]}/mark?wrong=1")
     assert c.get("/api/events").json()["events"] == []

@@ -37,7 +37,7 @@ See `.env.example`. `CAMERA_PASSWORD_FILE` can point to a Docker secret instead 
 
 ## Stored data
 
-`/srv/hikvision-animals` on the Docker host holds `events.db`, `clips`, `stills` and `cache`. Back up the first three. Animal clips are kept until you delete them, so they outlive the recordings on the cameras. Keep `events.db` on a local disk, because SQLite is not safe on a network share. `clips` can go on a share: mount it at `/data/clips`.
+`/srv/hikvision-animals` on the Docker host holds `events.db`, `clips`, `stills`, `small` (1080p copies for phones) and `cache`. Back up the first three. Animal clips are kept until you delete them, so they outlive the recordings on the cameras. Keep `events.db` on a local disk, because SQLite is not safe on a network share. `clips` can go on a share: mount it at `/data/clips`.
 
 ## Build
 
