@@ -7,17 +7,21 @@ import hmac
 import ipaddress
 import logging
 import os
+import re
 import time
 from collections import defaultdict
 from urllib.parse import parse_qs
 
 from starlette.datastructures import MutableHeaders
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import config
+from . import config, store
 
 PUBLIC = {"/login", "/icon.svg", "/icon-180.png", "/icon-512.png", "/site.webmanifest"}
+SHARED = re.compile(r"/s/([\w-]{20,64})(/.*)?", re.ASCII)  # a link to a few clips, for someone without a password
+GUEST = re.compile(r"/|/api/events|/api/events/\d+/(still|clip|fetch)|/icon\.svg|/icon-180\.png|/icon-512\.png|/site\.webmanifest", re.ASCII)
 COOKIE = "__Host-wildlife"  # browsers only accept this name over HTTPS, for this exact host
 DAYS = 180
 TRIES, WINDOW = 5, 15 * 60  # wrong passwords per address
@@ -39,6 +43,10 @@ button { margin-top:14px; background:var(--accent); color:var(--on); border:0; c
 <body><form method="post" action="login"><h1>Driveway wildlife</h1>
 <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus>
 <button>Sign in</button>MESSAGE</form></body></html>"""
+
+
+ENDED = PAGE.split("<body>")[0].replace("<title>Sign in", "<title>Link ended").replace('href="', 'href="../../') + """<body><form><h1>Driveway wildlife</h1>
+This link has expired or is not valid. Ask the person who sent it for a new one.</form></body></html>"""
 
 
 def passwords():
@@ -170,9 +178,26 @@ class Gate:
                 h["X-Robots-Tag"] = "noindex"
             await send(message)
 
+        if scope["path"].startswith("/s/"):
+            return await self._guest(scope, receive, guarded)
         request = Request(scope)
         role, path = read_token(request.cookies.get(COOKIE)), scope["path"]
         if role or path in PUBLIC:
             return await self.app(scope | {"role": role, "signed_in": True}, receive, guarded)
         answer = RedirectResponse("login", 303, {"Cache-Control": "no-store"}) if path == "/" else JSONResponse({"error": "sign in first"}, 401)
         await answer(scope, receive, guarded)
+
+    async def _guest(self, scope, receive, send):
+        """Someone with a shared link. They reach the listed paths only, and web.py gives them the shared clips only."""
+        found = SHARED.fullmatch(scope["path"])
+        share = await run_in_threadpool(store.shared, found[1]) if found else None
+        if not share:
+            answer = HTMLResponse(ENDED, 410, {"Cache-Control": "no-store"})
+        elif not found[2]:
+            answer = RedirectResponse(found[1] + "/", 303, {"Cache-Control": "no-store"})
+        elif not GUEST.fullmatch(found[2]):
+            answer = JSONResponse({"error": "not part of this link"}, 404)
+        else:
+            path = found[2]
+            return await self.app(scope | {"role": "guest", "signed_in": False, "share": share, "path": path, "raw_path": path.encode()}, receive, send)
+        await answer(scope, receive, send)

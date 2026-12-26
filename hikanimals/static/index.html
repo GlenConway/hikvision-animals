@@ -8,7 +8,7 @@
 <style>
 :root { color-scheme: light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --dim:#5d685f; --line:#d9ddd4; --accent:#2f6b45; --on:#fff; --bad:#a93a1c }
 @media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
-* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong, [data-family] #name, [data-family] #naming, html:not([data-login]) #out { display:none !important }
+* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong, [data-family] #name, [data-family] #naming, html:not([data-login]) #out, html:not([data-login]) #share, [data-shared] #filters, [data-shared] #jump { display:none !important }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
 header, main { max-width:1560px; margin:auto; padding:16px 52px }
 
@@ -53,7 +53,7 @@ dialog::backdrop { background:#000a }
 #visit { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px } #visit button { font-size:.88rem; padding:5px 10px; min-height:36px }
 #visit [aria-current] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) }
 @media (max-width:700px) { dialog { width:100vw; max-width:100vw; border-radius:0 } .info { padding:12px } .info > div { flex-basis:100% } #zoom { flex-wrap:wrap; padding:10px 12px 0 } #play, #sound { order:-2 } #seek { order:-1; flex-basis:0; min-height:42px } #zoom::before { content:""; order:0; flex-basis:100% } #big { margin-left:auto } .info > button { flex:1 1 auto } }
-#naming { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px; margin:0 } #naming input { flex:1 1 200px; min-width:0 } #naming p { flex-basis:100%; margin:0 }
+#naming, #sharing { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px; margin:0 } #naming input, #sharing input { flex:1 1 200px; min-width:0 } #naming p, #sharing p { flex-basis:100%; margin:0 }
 .go { background:var(--accent); color:var(--on); border-color:transparent }
 </style>
 </head>
@@ -80,14 +80,18 @@ dialog::backdrop { background:#000a }
       <button id="out1" type="button" aria-label="Zoom out">−</button><span id="level"></span><button id="in1" type="button" aria-label="Zoom in">+</button><button id="whole" type="button">Reset</button><button id="big" type="button">Full screen</button></div></div>
   <div class="info">
     <div><h2 id="vtitle"></h2><p id="vmeta"></p></div>
-    <button id="newer">Newer</button><button id="older">Older</button><button id="size"></button><button id="name">Name the animal</button><button id="wrong"></button><button id="close" class="go">Close</button>
+    <button id="newer">Newer</button><button id="older">Older</button><button id="size"></button><button id="share">Share</button><button id="name">Name the animal</button><button id="wrong"></button><button id="close" class="go">Close</button>
     <form id="naming" hidden><input id="pick" list="names" maxlength="40" autocomplete="off" aria-label="Name of the animal" placeholder="Cat, raccoon, white-tailed deer…"><datalist id="names"></datalist>
       <button class="go">Save name</button><button type="button" id="unname">Use the model's name</button><p class="bad" id="nameerror" role="alert" hidden></p></form>
+    <div id="sharing" role="group" aria-label="Share" hidden><p id="sharenote" role="status"></p><input id="link" readonly aria-label="Link to these clips">
+      <button type="button" class="go" id="copy">Copy link</button><button type="button" id="send">Send…</button><button type="button" id="unshare">Stop sharing</button></div>
     <div id="visit" aria-label="Clips from this visit"></div></div>
 </dialog>
 <script>
 const $ = id => document.getElementById(id), form = $("filters")
 const GAP = 5 * 60000  // animal clips closer together than this are one visit
+const guest = +document.documentElement.dataset.shared  // set when the page was opened through a shared link: when it ends
+const until = s => new Date(s * 1000).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" })
 let shown = [], visits = [], next = null, last = null, from = "", at = -1, run = 0, asking = null
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
 const date = s => new Date(s + "Z"), fmt = (s, o) => date(s).toLocaleString([], { timeZone: "UTC", ...o })
@@ -147,7 +151,7 @@ async function load(fresh, start = "") {
   if (!fresh && last) q.set("before", last)
   else if (from) q.set("from", from)
   let data
-  try { const r = await fetch("api/events?" + q); if (r.status === 401) return location.assign("login"); if (!r.ok) throw 0; data = await r.json() }
+  try { const r = await fetch("api/events?" + q); if (r.status === 401) return location.assign("login"); if (r.status === 410) return location.reload(); if (!r.ok) throw 0; data = await r.json() }
   catch { if (mine === run) { $("empty").hidden = false; $("empty").textContent = "Could not load the clips. Is the service running?" } return }
   if (mine !== run) return
   if (fresh) { shown = []; visits = []; $("list").replaceChildren() }
@@ -162,6 +166,7 @@ async function load(fresh, start = "") {
 let days = [], picked = "", closing
 const TICKS = 24
 async function listDays() {
+  if (guest) return
   const q = query(), asked = String(q)
   try {
     const r = await fetch("api/days?" + q); if (!r.ok) return
@@ -222,7 +227,7 @@ let small = localStorage.small ? localStorage.small === "1" : matchMedia("(point
 function describe(e) {
   $("vtitle").textContent = title(e)
   $("vmeta").textContent = `${day(e.start)}, ${time(e.start)} · ${e.camera}` + (e.animal && e.score ? ` · ${Math.round(e.score * 100)}% sure` : e.named ? " · named by hand" : "")
-  $("naming").hidden = true; $("wrong").hidden = !e.animal || e.named; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong"
+  $("naming").hidden = $("sharing").hidden = true; $("share").hidden = !e.animal || e.wrong || e.person; $("wrong").hidden = !e.animal || e.named; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong"
 }
 async function open(i, keep) {
   const q = small ? "?small=1" : ""
@@ -301,7 +306,7 @@ function place() {
 
 // New clips go straight in when you are at the top; otherwise a button appears, so nothing moves under you.
 async function refresh() {
-  if (document.hidden) return
+  if (document.hidden || guest) return
   status()
   if ($("days").hidden) listDays()
   if (at >= 0) return
@@ -319,6 +324,7 @@ async function refresh() {
 }
 
 async function status() {
+  if (guest) return $("cams").replaceChildren(`Someone shared these clips with you. The link works until ${until(guest)}.`)
   try {
     const s = await (await fetch("api/status")).json()
     $("cams").replaceChildren(...s.cameras.map(c => el("div", {}, el("b", { textContent: c.label + " " }),
@@ -365,8 +371,33 @@ $("viewer").onclose = () => { fullScreen(false); at = -1; asking?.abort(); $("st
 $("wrong").onclick = async () => { const e = shown[at]; const r = await fetch(`api/events/${e.id}/mark?wrong=${e.wrong ? 0 : 1}`, { method: "POST" }); if (r.ok) { e.wrong = !e.wrong; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong" } }
 $("name").onclick = () => {
   const e = shown[at]
-  $("naming").hidden = !$("naming").hidden; $("nameerror").hidden = true; $("unname").hidden = !e.named; $("pick").value = e.named ? e.species : ""
+  $("sharing").hidden = true; $("naming").hidden = !$("naming").hidden; $("nameerror").hidden = true; $("unname").hidden = !e.named; $("pick").value = e.named ? e.species : ""
   if (!$("naming").hidden) $("pick").focus()
+}
+// A link to the whole visit, for someone without a password.
+const visitIds = () => shown[at].visit.clips.map(i => shown[i].id).join(",")
+$("share").onclick = async () => {
+  if (!$("sharing").hidden) return $("sharing").hidden = true
+  const i = at
+  let d = { error: "The service did not answer." }
+  try { const r = await fetch("api/share?ids=" + visitIds(), { method: "POST" }); if (r.status === 401) return location.assign("login"); d = await r.json() } catch {}
+  if (at !== i) return
+  $("naming").hidden = true; $("sharing").hidden = false
+  for (const x of ["link", "copy", "unshare"]) $(x).hidden = !!d.error
+  $("send").hidden = !!d.error || !navigator.share
+  if (d.error) return $("sharenote").textContent = "No link was made: " + d.error
+  $("link").value = new URL(d.path, document.baseURI).href
+  $("sharenote").textContent = `Anyone with this link can watch ${d.clips === 1 ? "this clip" : `these ${d.clips} clips`} until ${until(d.expires)}, without signing in.` + (d.left_out ? ` ${d.left_out} with a person in view or marked as wrong ${d.left_out === 1 ? "is" : "are"} left out.` : "")
+  $("copy").textContent = "Copy link"; $("copy").focus(); $("sharing").scrollIntoView({ block: "nearest" })
+}
+$("link").onfocus = () => $("link").select()
+$("copy").onclick = async () => { try { await navigator.clipboard.writeText($("link").value); $("copy").textContent = "Copied" } catch { $("link").focus() } }
+$("send").onclick = () => navigator.share({ title: "Driveway wildlife", url: $("link").value }).catch(() => {})
+$("unshare").onclick = async () => {
+  let ok = false
+  try { ok = (await fetch("api/unshare?ids=" + visitIds(), { method: "POST" })).ok } catch {}
+  $("sharenote").textContent = ok ? "Stopped. Links to these clips no longer work." : "That did not work. The link still works."
+  if (ok) for (const x of ["link", "copy", "send", "unshare"]) $(x).hidden = true
 }
 async function rename(name) {
   const i = at, e = shown[i]

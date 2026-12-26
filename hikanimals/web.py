@@ -29,6 +29,16 @@ def _family(request):
     return request.scope.get("role") != "owner"
 
 
+def _allowed(request):
+    """The clips this visitor may see, as SQL."""
+    if not _family(request):
+        return "1=1"
+    if request.scope.get("role") == "family":
+        return FAMILY
+    ids = (request.scope.get("share") or ([], 0))[0]  # a shared link: these clips, as long as family may see them
+    return f"{FAMILY} AND id IN ({','.join(str(int(i)) for i in ids)})"
+
+
 def _rows(sql, args=()):
     with store.db() as con:
         return [dict(r) for r in con.execute(sql, args)]
@@ -51,7 +61,7 @@ def _public(e):
 
 def _filters(request):
     q = request.query_params
-    where, args = [FAMILY if _family(request) else "status='done'", KINDS.get(q.get("kind", "animals"), KINDS["animals"])], []
+    where, args = ["status='done'", _allowed(request), KINDS.get(q.get("kind", "animals"), KINDS["animals"])], []
     for key, column in (("camera", "camera"), ("species", NAME)):
         if q.get(key):
             where.append(f"{column}=?")
@@ -117,8 +127,7 @@ def status(request):
 
 
 def _event(request):
-    allowed = FAMILY if _family(request) else "1=1"
-    rows = _rows(f"SELECT * FROM events WHERE id=? AND {allowed}", (request.path_params["id"],))
+    rows = _rows(f"SELECT * FROM events WHERE id=? AND {_allowed(request)}", (request.path_params["id"],))
     return rows[0] if rows else None
 
 
@@ -236,10 +245,30 @@ def name(request):
     return JSONResponse(_public(_event(request)))
 
 
+def share(request):
+    """Make a link to these clips for someone without a password, or end the links to them."""
+    if not request.scope.get("signed_in"):
+        return JSONResponse({"error": "open the page through its public address to share clips"}, 403)
+    asked = {int(i) for i in request.query_params.get("ids", "").split(",") if i.isascii() and i.isdigit() and len(i) < 12}
+    if not 0 < len(asked) <= 200:
+        return JSONResponse({"error": "choose between 1 and 200 clips"}, 400)
+    if request.url.path.endswith("/unshare"):
+        store.unshare(asked)
+        return JSONResponse({"ok": True})
+    # Even the owner shares only what family may see, so nobody walking past ends up in a link.
+    ids = [r["id"] for r in _rows(f"SELECT id FROM events WHERE {FAMILY} AND id IN ({','.join(map(str, asked))})")]
+    if not ids:
+        return JSONResponse({"error": "these clips can't be shared"}, 400)
+    token, expires = store.share(ids)
+    return JSONResponse({"path": f"s/{token}/", "expires": expires, "clips": len(ids), "left_out": len(asked) - len(ids)})
+
+
 async def home(request):
     page = (Path(__file__).parent / "static" / "index.html").read_text()
     if _family(request):
         page = page.replace("<html ", "<html data-family ", 1)
+    if request.scope.get("share"):
+        page = page.replace("<html ", f"<html data-shared={request.scope['share'][1]} ", 1)
     if request.scope.get("signed_in"):
         page = page.replace("<html ", "<html data-login ", 1)
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
@@ -271,4 +300,6 @@ app = auth.Gate(Starlette(routes=[
     Route("/api/events/{id:int}/fetch", fetch, methods=["POST"]),
     Route("/api/events/{id:int}/mark", mark, methods=["POST"]),
     Route("/api/events/{id:int}/name", name, methods=["POST"]),
+    Route("/api/share", share, methods=["POST"]),
+    Route("/api/unshare", share, methods=["POST"]),
 ]))

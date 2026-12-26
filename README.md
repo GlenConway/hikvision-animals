@@ -22,6 +22,10 @@ Open a clip and choose "Name the animal". Your name replaces the model's on the 
 
 Port 8091 asks for a password. `OWNER_PASSWORD` shows everything. `FAMILY_PASSWORD` shows animal clips only: clips with a person in them, clips marked as wrong and the camera messages are left out, and nothing can be changed. Port 8090 has no login, so never put that one on the internet.
 
+### Sharing with someone who has no password
+
+Signed in on port 8091, open a clip and choose "Share". That makes a link to the clips of that visit, and to nothing else. It works for 30 days. "Stop sharing" ends every link to those clips at once. Anyone who has the link can open it or pass it on, and changing a password does not end it. Clips with a person in them are always left out.
+
 An nginx site for it, with your own name and certificate:
 
 ```nginx

@@ -1,4 +1,6 @@
 """SQLite: one row per camera event. Shared by the worker and the web process."""
+import json
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -23,6 +25,7 @@ CREATE TABLE IF NOT EXISTS events (
   UNIQUE (camera, start_ts));
 CREATE INDEX IF NOT EXISTS by_status ON events (camera, status, start_ts);
 CREATE INDEX IF NOT EXISTS by_start ON events (start_ts);
+CREATE TABLE IF NOT EXISTS shares (token TEXT PRIMARY KEY, ids TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS scanned (camera TEXT, day TEXT, PRIMARY KEY (camera, day));
 CREATE TABLE IF NOT EXISTS cameras (name TEXT PRIMARY KEY, message TEXT, ok INTEGER, updated INTEGER);
 """
@@ -52,6 +55,36 @@ def setup():
         con.execute("DELETE FROM cameras")
         for old, new in (RENAMED | config.SPECIES_NAMES).items():  # clips named before the change
             con.execute("UPDATE events SET species=? WHERE species=?", (new, old))
+
+
+SHARE_DAYS = 30
+
+
+def share(ids):
+    """A link to these clips: (token, expires). Asking twice on one day gives the same link."""
+    now, ids = int(time.time()), json.dumps(sorted(ids))
+    with db() as con:
+        con.execute("DELETE FROM shares WHERE expires<=?", (now,))
+        row = con.execute("SELECT token, expires FROM shares WHERE ids=? AND created>? ORDER BY created DESC", (ids, now - 86400)).fetchone()
+        if not row:
+            row = (secrets.token_urlsafe(24), now + SHARE_DAYS * 86400)
+            con.execute("INSERT INTO shares VALUES (?,?,?,?)", (row[0], ids, now, row[1]))
+        return tuple(row)
+
+
+def shared(token):
+    """(clip ids, expires) for a link that still works, or None."""
+    with db() as con:
+        row = con.execute("SELECT ids, expires FROM shares WHERE token=? AND expires>?", (token, int(time.time()))).fetchone()
+    return (json.loads(row["ids"]), row["expires"]) if row else None
+
+
+def unshare(ids):
+    """End every link that has any of these clips."""
+    with db() as con:
+        for row in con.execute("SELECT token, ids FROM shares").fetchall():
+            if set(json.loads(row["ids"])) & set(ids):
+                con.execute("DELETE FROM shares WHERE token=?", (row["token"],))
 
 
 def add_events(camera, events, tz):

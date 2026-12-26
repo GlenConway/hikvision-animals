@@ -1,6 +1,7 @@
 import http.server
 import re
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -305,7 +306,7 @@ def test_nothing_without_signing_in(outside):
     for path in auth.PUBLIC - {"/login"}:
         assert c.get(path).status_code == 200 and len(c.get(path).content) > 100, path
     assert set(web.ICONS) == auth.PUBLIC - {"/login"}
-    for path in ("/api/events/1/fetch", "/api/events/1/mark?wrong=1", "/api/events/1/name?name=cat", "/logout"):
+    for path in ("/api/events/1/fetch", "/api/events/1/mark?wrong=1", "/api/events/1/name?name=cat", "/api/share?ids=1", "/api/unshare?ids=1", "/logout"):
         assert c.post(path).status_code == 401, path
     good = auth.make_token("family")
     role, expires, mark = good.split(".")
@@ -401,3 +402,63 @@ def test_a_database_from_an_earlier_version_gets_the_new_column():
     store.setup()
     store.add_events("Garage 1", [ev(0)], AST)
     assert store.claim("Garage 1")["named"] is None
+
+
+def test_a_shared_link_shows_its_clips_and_nothing_else(outside, monkeypatch):
+    store.add_events("Garage 1", [ev(0), ev(2), ev(60), ev(62)], AST)
+    with store.db() as con:
+        con.execute("DELETE FROM shares")
+        ids = [r[0] for r in con.execute("SELECT id FROM events ORDER BY start_ts")]
+        for name in ("x.jpg", "x.mp4"):
+            (config.DATA / name).write_bytes(b"x")
+        con.execute("UPDATE events SET status='done', animal=1, species='cat', still='x.jpg', clip='x.mp4'")
+        con.execute("UPDATE events SET person_conf=.9 WHERE id=?", (ids[3],))
+    home, owner, family, friend = TestClient(web.app, base_url=HOME), outside("owner password"), outside("family password"), outside()
+
+    def share(c, *i):
+        return c.post("/api/share", params={"ids": ",".join(map(str, i))})
+    assert share(friend, ids[0]).status_code == 401 and share(home, ids[0]).status_code == 403
+    assert share(owner, ids[3]).status_code == 400 and share(family).status_code == 400
+    assert share(owner, ids[2], ids[3]).json()["left_out"] == 1
+    got = share(family, ids[0], ids[1]).json()
+    assert got["clips"] == 2 and abs(got["expires"] - time.time() - 30 * 86400) < 10
+    assert share(family, ids[1], ids[0]).json()["path"] == got["path"]
+    link = "/" + got["path"]
+    page = friend.get(link)
+    assert page.status_code == 200 and f"data-shared={got['expires']}" in page.text and "data-login" not in page.text.split(">")[1]
+    assert friend.get(link[:-1]).headers["location"] == link.split("/")[2] + "/"
+    for c in (friend, owner):  # being signed in as well gives nothing extra
+        for kind in ("animals", "all", "people", "wrong"):
+            assert {e["id"] for e in c.get(f"{link}api/events?kind={kind}").json()["events"]} <= set(ids[:2])
+        assert len(c.get(link + "api/events").json()["events"]) == 2
+        for i in ids:
+            want = 200 if i in ids[:2] else 404
+            assert c.get(f"{link}api/events/{i}/still").status_code == want and c.get(f"{link}api/events/{i}/clip").status_code == want
+            assert c.post(f"{link}api/events/{i}/fetch").status_code == want
+    for path in ("api/status", "api/days", "login", "healthz", "/api/events", "../api/events", "%2e%2e/api/status", "s/x"):
+        assert friend.get(link + path).status_code in (401, 404, 410), path
+    for path in (f"api/events/{ids[0]}/mark?wrong=1", f"api/events/{ids[0]}/name?name=dog", f"api/share?ids={ids[2]}", "api/unshare?ids=1", "logout"):
+        assert friend.post(link + path).status_code == 404, path
+    assert friend.get("/api/events").status_code == 401 and not friend.cookies
+    for bad in ("/s/", "/s/x/", link[:-2] + "/", "/s/" + "a" * 32 + "/api/events"):
+        assert friend.get(bad).status_code == 410, bad
+    home.post(f"/api/events/{ids[1]}/mark?wrong=1")  # no longer for family, so no longer for friends
+    assert [e["id"] for e in friend.get(link + "api/events").json()["events"]] == [ids[0]]
+    now = time.time()
+    monkeypatch.setattr(store.time, "time", lambda: now + 30 * 86400 - 60)
+    assert friend.get(link).status_code == 200
+    monkeypatch.setattr(store.time, "time", lambda: now + 30 * 86400 + 60)
+    for path in ("", "api/events", f"api/events/{ids[0]}/clip", f"api/events/{ids[0]}/still"):
+        assert friend.get(link + path).status_code == 410, path
+
+
+def test_stop_sharing_ends_every_link_to_the_clip(outside):
+    store.add_events("Garage 1", [ev(0), ev(2)], AST)
+    with store.db() as con:
+        con.execute("DELETE FROM shares")
+        con.execute("UPDATE events SET status='done', animal=1, species='cat'")
+        a, b = [r[0] for r in con.execute("SELECT id FROM events ORDER BY id")]
+    family = outside("family password")
+    one, both, other = [family.post(f"/api/share?ids={i}").json()["path"] for i in (a, f"{a},{b}", b)]
+    assert family.post(f"/api/unshare?ids={a}").json() == {"ok": True}
+    assert [outside().get("/" + p).status_code for p in (one, both, other)] == [410, 410, 200]
