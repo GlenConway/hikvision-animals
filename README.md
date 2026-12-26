@@ -12,7 +12,7 @@ Port 8090 has no login, and it can play anything recorded on the cameras. Keep i
 
 ## Zooming in
 
-Turn the mouse wheel, pinch, double-click or use the + and − buttons, then drag to move around. The keys +, −, 0 and the arrows work too. "Full quality" has the most detail.
+Turn the mouse wheel, pinch, double-click or use the + and − buttons, then drag to move around. The keys +, −, 0 and the arrows work too. This works in full screen as well. "Full quality" has the most detail.
 
 ## Naming an animal yourself
 

@@ -45,12 +45,14 @@ dialog::backdrop { background:#000a }
 .info { padding:14px 18px 18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center } .info > div { flex:1 1 260px }
 .info h2 { margin:0; font-size:1.15rem } .info p { margin:2px 0 0; color:var(--dim) }
 .card .count { float:right; margin-left:8px }
-#pad { position:absolute; inset:0 0 70px; touch-action:pan-y } #pad.in { bottom:0; touch-action:none; cursor:grab } #pad.in:active { cursor:grabbing }
-#zoom { flex-basis:100%; display:flex; gap:8px; align-items:center } #zoom button { min-width:44px } #level { min-width:3.2em; text-align:center; color:var(--dim) }
+#pad { position:absolute; inset:0; touch-action:pan-y } #pad.in { cursor:grab } #pad.in:active { cursor:grabbing } #pad.in, .full #pad { touch-action:none }
+#zoom { display:flex; gap:8px; align-items:center; padding:12px 18px 0 } #zoom button { min-width:44px } #play { min-width:5em !important } #level { min-width:2.6em; text-align:center; color:var(--dim) }
+#player.full { position:fixed; inset:0; z-index:5; height:100dvh; display:flex; flex-direction:column; background:#000 } .full .stage { flex:1; min-height:0; max-height:none; aspect-ratio:auto } .full .stage video { max-height:none }
+.full #zoom { padding:8px max(12px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left)); background:var(--card); touch-action:manipulation }
 #seek { flex:1 1 60px; min-width:0; padding:0; accent-color:var(--accent) }
 #visit { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px } #visit button { font-size:.88rem; padding:5px 10px; min-height:36px }
 #visit [aria-current] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) }
-@media (max-width:700px) { dialog { width:100vw; max-width:100vw; border-radius:0 } .info { padding:12px } .info > div { flex-basis:100% } #zoom { flex-wrap:wrap } #seek { order:1; flex-basis:100%; min-height:30px } #whole { margin-left:auto } .info > button { flex:1 1 auto } }
+@media (max-width:700px) { dialog { width:100vw; max-width:100vw; border-radius:0 } .info { padding:12px } .info > div { flex-basis:100% } #zoom { flex-wrap:wrap; padding:10px 12px 0 } #play, #sound { order:-2 } #seek { order:-1; flex-basis:0; min-height:42px } #zoom::before { content:""; order:0; flex-basis:100% } #big { margin-left:auto } .info > button { flex:1 1 auto } }
 #naming { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px; margin:0 } #naming input { flex:1 1 200px; min-width:0 } #naming p { flex-basis:100%; margin:0 }
 .go { background:var(--accent); color:var(--on); border-color:transparent }
 </style>
@@ -73,10 +75,10 @@ dialog::backdrop { background:#000a }
 <nav id="jump" aria-label="Jump to a day" hidden><button id="ticks" type="button" aria-label="Jump to a day" aria-expanded="false" aria-controls="days"></button><div id="days" hidden></div></nav>
 <main><button id="newest" type="button" hidden>Back to the newest clips</button><div id="list"></div><p id="empty" hidden></p><button id="more" hidden>Show more</button></main>
 <dialog id="viewer" aria-labelledby="vtitle">
-  <div class="stage" id="stage"></div>
+  <div id="player"><div class="stage" id="stage"></div>
+    <div id="zoom" role="group" aria-label="Video controls"><button id="play" type="button">Play</button><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the clip"><button id="sound" type="button" hidden></button>
+      <button id="out1" type="button" aria-label="Zoom out">−</button><span id="level"></span><button id="in1" type="button" aria-label="Zoom in">+</button><button id="whole" type="button">Reset</button><button id="big" type="button">Full screen</button></div></div>
   <div class="info">
-    <div id="zoom" role="group" aria-label="Zoom" hidden><button id="out1" type="button" aria-label="Zoom out">−</button><span id="level"></span><button id="in1" type="button" aria-label="Zoom in">+</button>
-      <button id="play" type="button" hidden></button><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the clip" hidden><button id="whole" type="button" hidden>Reset</button></div>
     <div><h2 id="vtitle"></h2><p id="vmeta"></p></div>
     <button id="newer">Newer</button><button id="older">Older</button><button id="size"></button><button id="name">Name the animal</button><button id="wrong"></button><button id="close" class="go">Close</button>
     <form id="naming" hidden><input id="pick" list="names" maxlength="40" autocomplete="off" aria-label="Name of the animal" placeholder="Cat, raccoon, white-tailed deer…"><datalist id="names"></datalist>
@@ -235,7 +237,6 @@ async function open(i, keep) {
     return b
   }))
   $("newer").disabled = i === 0; $("older").disabled = i === shown.length - 1
-  $("zoom").hidden = true
   stage.replaceChildren(el("p", { textContent: e.saved ? (small ? "Getting the smaller copy…" : "Loading…") : "Copying the clip from the camera. This takes 10 to 30 seconds." }))
   if (!$("viewer").open) $("viewer").showModal()
   let error = "The service did not answer."
@@ -247,17 +248,18 @@ async function open(i, keep) {
 }
 
 // Zoom and pan. The video is scaled inside the black stage; a clear pad on top takes the mouse and fingers.
-// The browser's own controls would be scaled too, so ours replace them while zoomed in.
+// The browser's own controls would be scaled too, and its full screen player cannot zoom, so the page has its own of both.
 let zoom = { s: 1, x: 0, y: 0 }
 const video = () => $("stage").querySelector("video"), MOST = 8
 function watch(v, keep) {
   const pad = el("div", { id: "pad" }), fingers = new Map()
   let moved = 0
   zoom = keep?.zoom || { s: 1, x: 0, y: 0 }
-  $("stage").replaceChildren(v, pad); $("zoom").hidden = false
+  $("stage").replaceChildren(v, pad); $("sound").hidden = true
   v.onloadedmetadata = () => { if (keep) v.currentTime = keep.time; place() }
   v.onplay = v.onpause = () => { $("play").textContent = v.paused ? "Play" : "Pause" }
-  v.ontimeupdate = () => { $("seek").value = v.duration ? v.currentTime / v.duration * 1000 : 0 }
+  v.onvolumechange = () => { $("sound").textContent = v.muted ? "Unmute" : "Mute" }; v.onvolumechange()
+  v.ontimeupdate = () => { $("sound").hidden = !(v.mozHasAudio ?? (v.audioTracks ? v.audioTracks.length : v.webkitAudioDecodedByteCount)); $("seek").value = v.duration ? v.currentTime / v.duration * 1000 : 0 }
   const spot = e => { const b = $("stage").getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
   const middle = () => { const p = [...fingers.values()], [a, b] = [p[0], p.at(-1)]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, apart: Math.hypot(a.x - b.x, a.y - b.y) } }
   pad.onpointerdown = e => { if (e.button) return; if (!fingers.size) moved = 0; pad.setPointerCapture(e.pointerId); fingers.set(e.pointerId, spot(e)); if (fingers.size > 1) moved = 99 }
@@ -290,11 +292,10 @@ function place() {
   const hold = (p, room, size) => size * s <= room ? room * (1 - s) / 2 : Math.min(-(room - size) / 2 * s, Math.max(room - (room + size) / 2 * s, p))
   zoom.x = hold(zoom.x, W, w); zoom.y = hold(zoom.y, H, h)
   v.style.transform = s > 1 ? `translate(${zoom.x}px,${zoom.y}px) scale(${s})` : ""
-  v.controls = s === 1
   $("pad").classList.toggle("in", s > 1)
   $("level").textContent = `${s.toFixed(1).replace(".0", "")}×`
   $("out1").disabled = s === 1; $("in1").disabled = s === MOST
-  $("play").hidden = $("seek").hidden = $("whole").hidden = s === 1
+  $("whole").disabled = s === 1
   $("play").textContent = v.paused ? "Play" : "Pause"
 }
 
@@ -336,9 +337,19 @@ form.onchange = e => { form.day.hidden = form.when.value !== "day"; if (e.target
 form.onreset = () => setTimeout(() => { form.day.hidden = true; picked = ""; load(true) }); form.onsubmit = e => e.preventDefault()
 $("more").onclick = () => load(false)
 $("size").onclick = () => { const v = video(); small = !small; localStorage.small = small ? "1" : "0"; open(at, v && { time: v.currentTime, paused: v.paused, zoom }) }
-$("in1").onclick = () => zoomTo(zoom.s * 1.5); $("out1").onclick = () => zoomTo(zoom.s / 1.5); $("whole").onclick = () => { zoomTo(1); $("in1").focus() }
+$("in1").onclick = () => zoomTo(zoom.s * 1.5); $("out1").onclick = () => zoomTo(zoom.s / 1.5); $("whole").onclick = () => zoomTo(1)
 $("play").onclick = toggle; $("seek").oninput = () => { const v = video(); if (v?.duration) v.currentTime = $("seek").value / 1000 * v.duration }
-addEventListener("resize", place)
+$("sound").onclick = () => { const v = video(); if (v) v.muted = !v.muted }
+new ResizeObserver(place).observe($("stage"))
+// The page fills the window by itself, because iPhones only allow their own player to go full screen. Elsewhere the browser's bars go too.
+function fullScreen(yes) {
+  $("player").classList.toggle("full", yes); $("big").textContent = yes ? "Exit" : "Full screen"
+  if (yes) $("player").requestFullscreen?.().catch(() => {})
+  else if (document.fullscreenElement) document.exitFullscreen()
+}
+$("big").onclick = () => fullScreen(!$("player").classList.contains("full"))
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) fullScreen(false) })
+$("viewer").addEventListener("cancel", e => { if ($("player").classList.contains("full")) { e.preventDefault(); fullScreen(false) } })
 $("viewer").addEventListener("keydown", e => {
   if (e.target.matches("input, select") || e.metaKey || e.ctrlKey || e.altKey || !video()) return
   const move = { ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] }[e.key]
@@ -350,7 +361,7 @@ $("viewer").addEventListener("keydown", e => {
   e.preventDefault()
 })
 $("newer").onclick = () => open(at - 1); $("older").onclick = () => open(at + 1); $("close").onclick = () => $("viewer").close()
-$("viewer").onclose = () => { at = -1; asking?.abort(); $("stage").replaceChildren() }
+$("viewer").onclose = () => { fullScreen(false); at = -1; asking?.abort(); $("stage").replaceChildren() }
 $("wrong").onclick = async () => { const e = shown[at]; const r = await fetch(`api/events/${e.id}/mark?wrong=${e.wrong ? 0 : 1}`, { method: "POST" }); if (r.ok) { e.wrong = !e.wrong; $("wrong").textContent = e.wrong ? "It is right after all" : "Mark as wrong" } }
 $("name").onclick = () => {
   const e = shown[at]
