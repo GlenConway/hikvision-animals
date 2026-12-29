@@ -7,10 +7,10 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import auth, config, motion, store
+from . import auth, config, live, motion, store
 from .camera import Camera, CameraError, LoginRefused
 
 PAGE = 60
@@ -263,6 +263,28 @@ def share(request):
     return JSONResponse({"path": f"s/{token}/", "expires": expires, "clips": len(ids), "left_out": len(asked) - len(ids)})
 
 
+LIVE_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".mp4": "video/mp4", ".m4s": "video/iso.segment"}
+
+
+def live_video(request):
+    """Live pictures, on the home port only: never through a login or a shared link."""
+    if _family(request) or request.scope.get("signed_in"):
+        return JSONResponse({"error": "not allowed"}, 403)
+    cameras, n = list(config.CAMERAS), request.path_params["n"]
+    if n >= len(cameras):
+        return JSONResponse({"error": "no such camera"}, 404)
+    try:
+        path = live.get(cameras[n], request.path_params["file"])
+        body = path.read_bytes() if path else None
+    except live.LiveError as x:
+        return JSONResponse({"error": str(x)}, 502)
+    except FileNotFoundError:  # old pieces are deleted all the time
+        body = None
+    if body is None:
+        return JSONResponse({"error": "not here"}, 404)
+    return Response(body, media_type=LIVE_TYPES[path.suffix], headers={"Cache-Control": "no-store"})
+
+
 async def home(request):
     page = (Path(__file__).parent / "static" / "index.html").read_text()
     if _family(request):
@@ -300,6 +322,7 @@ app = auth.Gate(Starlette(routes=[
     Route("/api/events/{id:int}/fetch", fetch, methods=["POST"]),
     Route("/api/events/{id:int}/mark", mark, methods=["POST"]),
     Route("/api/events/{id:int}/name", name, methods=["POST"]),
+    Route("/api/live/{n:int}/{file}", live_video),
     Route("/api/share", share, methods=["POST"]),
     Route("/api/unshare", share, methods=["POST"]),
 ]))

@@ -10,6 +10,10 @@ Goes through the motion recordings on Hikvision cameras, finds the clips with an
 
 Port 8090 has no login, and it can play anything recorded on the cameras. Keep it on the home network.
 
+## Live view
+
+"Live view" on port 8090 shows all cameras at full quality, a few seconds behind. The cameras only send while someone is watching. It needs a current Chrome, Edge or Safari. It is not on port 8091 or in shared links, so nobody outside can watch.
+
 ## Zooming in
 
 Turn the mouse wheel, pinch, double-click or use the + and − buttons, then drag to move around. The keys +, −, 0 and the arrows work too. This works in full screen as well. "Full quality" has the most detail.

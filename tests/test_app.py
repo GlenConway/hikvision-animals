@@ -1,5 +1,6 @@
 import http.server
 import re
+import subprocess
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from hikanimals import auth, camera, config, motion, store, web
+from hikanimals import auth, camera, config, live, motion, store, web
 from hikanimals.detect import name_animal, overlap
 
 HOME, OUTSIDE = f"http://test:{config.PORT}", f"https://test:{config.LOGIN_PORT}"
@@ -462,3 +463,70 @@ def test_stop_sharing_ends_every_link_to_the_clip(outside):
     one, both, other = [family.post(f"/api/share?ids={i}").json()["path"] for i in (a, f"{a},{b}", b)]
     assert family.post(f"/api/unshare?ids={a}").json() == {"ok": True}
     assert [outside().get("/" + p).status_code for p in (one, both, other)] == [410, 410, 200]
+
+
+@pytest.fixture
+def cameras(monkeypatch):
+    monkeypatch.setattr(config, "CAMERAS", {"g": "http://10.0.0.1"})
+    monkeypatch.setattr(config, "CAMERA_PASSWORD", "s'e/c@ret")
+    monkeypatch.setattr(live, "streams", {})
+    yield
+    for s in live.streams.values():
+        s.stop()
+
+
+def test_live_view_plays_and_closes_when_nobody_watches(cameras, monkeypatch, tmp_path):
+    movie = tmp_path / "m.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:r=10:d=4", "-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", movie], check=True)
+    monkeypatch.setattr(live, "_source", lambda c: (["-re", "-stream_loop", "-1", "-i", str(movie)], ""))
+    monkeypatch.setattr(live, "IDLE", 1)
+    page = TestClient(web.app, base_url=HOME)
+    r = page.get("/api/live/0/live.m3u8")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.apple.mpegurl")
+    piece = re.findall(r"live\d+\.m4s", r.text)[-1]
+    assert page.get("/api/live/0/init.mp4").status_code == 200 and len(page.get(f"/api/live/0/{piece}").content) > 1000
+    assert [page.get(f"/api/live/{p}").status_code for p in ("0/log", "0/..%2Flog", "1/live.m3u8")] == [404] * 3
+    s = live.streams["g"]
+    process, folder = s.process, s.folder
+    end = time.time() + 8
+    while s.process and time.time() < end:
+        time.sleep(0.1)
+    assert process.poll() is not None and not folder.exists()
+
+
+def test_live_view_is_for_the_home_port_only(cameras, monkeypatch):
+    monkeypatch.setattr(config, "OWNER_PASSWORD", "owner-password")
+    monkeypatch.setattr(config, "FAMILY_PASSWORD", "family-password")
+    monkeypatch.setattr(live, "get", lambda *a: pytest.fail("the camera was asked"))
+    for role in (None, "family", "owner"):
+        page = TestClient(web.app, base_url=OUTSIDE, cookies={auth.COOKIE: auth.make_token(role)} if role else {})
+        assert page.get("/api/live/0/live.m3u8").status_code == (403 if role else 401)
+    store.add_events("g", [ev(0)], AST)
+    token, _ = store.share([1])
+    assert TestClient(web.app, base_url=OUTSIDE).get(f"/s/{token}/api/live/0/live.m3u8").status_code == 404
+
+
+def test_live_view_keeps_the_password_out_of_sight_and_does_not_repeat_a_refused_login(cameras, monkeypatch):
+    args, text = live._source("g")
+    assert "ret" not in " ".join(args) and "s%27e%2Fc%40ret@10.0.0.1:554/" in text
+    started = []
+    real = subprocess.Popen
+
+    def refuse(command, **kw):
+        started.append(command)
+        return real(["sh", "-c", "cat >/dev/null; echo \"Impossible to open 'rtsp://admin:hush@10.0.0.1:554/': 401 Unauthorized\" >&2; exit 1"], **kw)
+    monkeypatch.setattr(live.subprocess, "Popen", refuse)
+    said = []
+    monkeypatch.setattr(live.log, "warning", lambda m, *a: said.append(m % a))
+    monkeypatch.setattr(live, "PAUSE", 0)
+    page = TestClient(web.app, base_url=HOME)
+    for _ in range(2):
+        r = page.get("/api/live/0/live.m3u8")
+        assert r.status_code == 502 and "refused the login" in r.json()["error"]
+    assert len(started) == 1 and "hush" not in said[0] + r.text and "401" in said[0]
+
+
+def test_live_view_does_not_ask_a_camera_that_refused_the_login(cameras, monkeypatch):
+    store.note("g", "the camera refused the login (401)", ok=False)
+    monkeypatch.setattr(live.subprocess, "Popen", lambda *a, **k: pytest.fail("the camera was asked"))
+    assert TestClient(web.app, base_url=HOME).get("/api/live/0/live.m3u8").status_code == 502

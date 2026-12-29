@@ -8,7 +8,7 @@
 <style>
 :root { color-scheme: light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --dim:#5d685f; --line:#d9ddd4; --accent:#2f6b45; --on:#fff; --bad:#a93a1c }
 @media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f; --bad:#f08a6c } }
-* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong, [data-family] #name, [data-family] #naming, html:not([data-login]) #out, html:not([data-login]) #share, [data-shared] #filters, [data-shared] #jump { display:none !important }
+* { box-sizing:border-box } [hidden], [data-family] [name=kind], [data-family] #wrong, [data-family] #name, [data-family] #naming, html:not([data-login]) #out, html:not([data-login]) #share, [data-shared] #filters, [data-shared] #jump, [data-login] #live, [data-family] #live { display:none !important }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
 header, main { max-width:1560px; margin:auto; padding:16px 52px }
 
@@ -54,6 +54,9 @@ dialog::backdrop { background:#000a }
 #visit [aria-current] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) }
 @media (max-width:700px) { dialog { width:100vw; max-width:100vw; border-radius:0 } .info { padding:12px } .info > div { flex-basis:100% } #zoom { flex-wrap:wrap; padding:10px 12px 0 } #play, #sound { order:-2 } #seek { order:-1; flex-basis:0; min-height:42px } #zoom::before { content:""; order:0; flex-basis:100% } #big { margin-left:auto } .info > button { flex:1 1 auto } }
 #naming, #sharing { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px; margin:0 } #naming input, #sharing input { flex:1 1 200px; min-width:0 } #naming p, #sharing p { flex-basis:100%; margin:0 }
+#live { margin-top:14px }
+#now { width:min(1700px,98vw) } #views { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr)); gap:12px; padding:12px }
+#views figure { margin:0 } #views figcaption { padding:0 2px 6px; font-weight:600 } #views .stage { border-radius:8px }
 .go { background:var(--accent); color:var(--on); border-color:transparent }
 </style>
 </head>
@@ -62,6 +65,7 @@ dialog::backdrop { background:#000a }
   <form id="out" method="post" action="logout"><button>Sign out</button></form>
   <h1>Driveway wildlife</h1>
   <div class="cams" id="cams" aria-live="polite"></div>
+  <button id="live" type="button">Live view</button>
   <form id="filters">
     <select name="kind" aria-label="Show"><option value="animals">Animals</option><option value="people">People</option><option value="vehicles">Vehicles</option><option value="all">Every clip</option><option value="wrong">Marked as wrong</option></select>
     <select name="species" aria-label="Animal"><option value="">Any animal</option></select>
@@ -74,6 +78,10 @@ dialog::backdrop { background:#000a }
 <button id="fresh" type="button" class="go" hidden>Show new clips</button>
 <nav id="jump" aria-label="Jump to a day" hidden><button id="ticks" type="button" aria-label="Jump to a day" aria-expanded="false" aria-controls="days"></button><div id="days" hidden></div></nav>
 <main><button id="newest" type="button" hidden>Back to the newest clips</button><div id="list"></div><p id="empty" hidden></p><button id="more" hidden>Show more</button></main>
+<dialog id="now" aria-labelledby="ntitle">
+  <div class="info"><div><h2 id="ntitle">Live view</h2><p>A few seconds behind.</p></div><button id="nowclose" type="button" class="go">Close</button></div>
+  <div id="views"></div>
+</dialog>
 <dialog id="viewer" aria-labelledby="vtitle">
   <div id="player"><div class="stage" id="stage"></div>
     <div id="zoom" role="group" aria-label="Video controls"><button id="play" type="button">Play</button><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the clip"><button id="sound" type="button" hidden></button>
@@ -415,6 +423,48 @@ async function rename(name) {
 }
 $("naming").onsubmit = ev => { ev.preventDefault(); const name = $("pick").value.trim(); name ? rename(name) : $("pick").focus() }
 $("unname").onclick = () => rename("")
+
+// Live view. The cameras only send while this is open and the page is in sight.
+let views = []
+function watch(n, stage) {
+  const url = `api/live/${n}/live.m3u8`, note = el("p", { role: "status" }), v = el("video", { muted: true, autoplay: true, playsInline: true, controls: true, hidden: true })
+  let stopped = false, timer, at = -1, still = 0
+  stage.replaceChildren(v, note)
+  const say = text => { note.textContent = text; note.hidden = !text; v.hidden = !!text }
+  const again = seconds => { clearTimeout(timer); if (!stopped) timer = setTimeout(start, seconds * 1000) }
+  async function start() {
+    say("Connecting to the camera…"); at = -1; still = 0
+    if (!v.canPlayType("application/vnd.apple.mpegurl")) return say("This browser can't play live video. Use a current Chrome, Edge or Safari.")
+    let error = "The service did not answer."
+    try { const r = await fetch(url); error = r.ok ? "" : (await r.json()).error } catch {}
+    if (stopped) return
+    if (error) { say(`No live video: ${error}`); return again(10) }
+    v.src = url; v.play().catch(() => {}); check()
+  }
+  function check() {  // the picture shows once it moves; a stream that stands still is opened again
+    clearTimeout(timer)
+    if (stopped) return
+    if (v.currentTime > at && at >= 0) { still = 0; if (v.hidden) say("") } else if (!v.paused || v.hidden) still++
+    at = v.currentTime
+    if (v.error || still > 15) { say("Connecting to the camera…"); return again(1) }
+    timer = setTimeout(check, 1000)
+  }
+  start()
+  return () => { stopped = true; clearTimeout(timer); v.removeAttribute("src"); v.load() }
+}
+function stopLive() { views.forEach(stop => stop()); views = []; $("views").replaceChildren() }
+async function startLive() {
+  stopLive()
+  let cameras = []
+  try { cameras = (await (await fetch("api/status")).json()).cameras } catch {}
+  if (!$("now").open || document.hidden || views.length) return
+  if (!cameras.length) return $("views").replaceChildren(el("p", { textContent: "The service did not answer." }))
+  views = cameras.map((c, n) => { const stage = el("div", { className: "stage" }); $("views").append(el("figure", {}, el("figcaption", { textContent: c.label }), stage)); return watch(n, stage) })
+}
+$("live").onclick = () => { $("now").showModal(); startLive() }
+$("nowclose").onclick = () => $("now").close()
+$("now").onclose = stopLive
+document.addEventListener("visibilitychange", () => { if ($("now").open) document.hidden ? stopLive() : startLive() })
 status(); load(true); setInterval(refresh, 15000); document.addEventListener("visibilitychange", refresh)
 $("fresh").onclick = () => { scrollTo(0, 0); picked = ""; load(true) }
 </script>
