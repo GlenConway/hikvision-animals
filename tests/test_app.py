@@ -501,9 +501,20 @@ def test_live_view_is_for_the_home_port_only(cameras, monkeypatch):
     for role in (None, "family", "owner"):
         page = TestClient(web.app, base_url=OUTSIDE, cookies={auth.COOKIE: auth.make_token(role)} if role else {})
         assert page.get("/api/live/0/live.m3u8").status_code == (403 if role else 401)
+        assert page.get("/live").status_code == (403 if role else 401)
+    assert "Live view" in TestClient(web.app, base_url=HOME).get("/live").text
     store.add_events("g", [ev(0)], AST)
     token, _ = store.share([1])
-    assert TestClient(web.app, base_url=OUTSIDE).get(f"/s/{token}/api/live/0/live.m3u8").status_code == 404
+    for path in ("live", "api/live/0/live.m3u8"):
+        assert TestClient(web.app, base_url=OUTSIDE).get(f"/s/{token}/{path}").status_code == 404
+
+
+def test_streams_end_with_the_service(cameras):
+    s = live.streams["g"] = live.Stream("g")
+    s.process = subprocess.Popen(["sleep", "60"])
+    with TestClient(web.app, base_url=HOME):
+        pass
+    assert not s.running()
 
 
 def test_live_view_keeps_the_password_out_of_sight_and_does_not_repeat_a_refused_login(cameras, monkeypatch):

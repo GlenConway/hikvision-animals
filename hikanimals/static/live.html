@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live view · Driveway wildlife</title>
+<link rel="icon" href="icon.svg?v=2" type="image/svg+xml"><link rel="apple-touch-icon" href="icon-180.png?v=2"><meta name="theme-color" content="#2f6b45">
+<style>
+:root { color-scheme: light dark; --bg:#f3f4f0; --card:#fff; --ink:#1d241f; --dim:#5d685f; --line:#d9ddd4; --accent:#2f6b45; --on:#fff }
+@media (prefers-color-scheme: dark) { :root { --bg:#141815; --card:#1e2420; --ink:#e8ece6; --dim:#9ba79d; --line:#323a34; --accent:#7cc496; --on:#10160f } }
+* { box-sizing:border-box } [hidden] { display:none !important }
+body { margin:0; min-height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif }
+header { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; padding:12px 16px }
+h1 { font-size:1.2rem; margin:0 } header > a { margin-left:auto; color:var(--accent) }
+#choice { display:flex; flex-wrap:wrap; gap:8px }
+button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:7px; padding:8px 14px; min-height:42px; cursor:pointer }
+[aria-pressed=true] { background:var(--accent); color:var(--on); border-color:transparent } :focus-visible { outline:3px solid var(--accent); outline-offset:2px }
+main { flex:1; display:grid; gap:12px; padding:0 16px 16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr)); align-content:start }
+main.one { grid-template-columns:1fr; align-content:stretch }
+figure { margin:0; display:flex; flex-direction:column } figcaption { padding:0 2px 6px; font-weight:600 }
+.stage { position:relative; background:#000; color:#fff; border-radius:8px; overflow:hidden; aspect-ratio:3/2; max-height:calc(100dvh - 110px); display:grid; place-items:center }
+.one .stage { aspect-ratio:auto; flex:1; min-height:min(66vw,60dvh); max-height:none } video { position:absolute; inset:0; width:100%; height:100% } .stage p { padding:20px; margin:0; text-align:center }
+</style>
+</head>
+<body>
+<header><h1>Live view</h1><div id="choice" role="group" aria-label="Cameras to show"></div><a href="./">All clips</a></header>
+<main id="views"></main>
+<script>
+const $ = id => document.getElementById(id)
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
+let cameras = [], views = new Map(), only = new URLSearchParams(location.search).get("camera")  // a camera's name, or null for all
+
+function watch(n, stage) {
+  const url = `api/live/${n}/live.m3u8`, note = el("p", { role: "status" }), v = el("video", { muted: true, autoplay: true, playsInline: true, controls: true, hidden: true })
+  let stopped = false, timer, at = -1, still = 0
+  stage.append(v, note)
+  const say = text => { note.textContent = text; note.hidden = !text; v.hidden = !!text }
+  const again = seconds => { clearTimeout(timer); if (!stopped) timer = setTimeout(start, seconds * 1000) }
+  async function start() {
+    say("Connecting to the camera…"); at = -1; still = 0
+    if (!v.canPlayType("application/vnd.apple.mpegurl")) return say("This browser can't play live video. Use a current Chrome, Edge or Safari.")
+    let error = "The service did not answer."
+    try { const r = await fetch(url); error = r.ok ? "" : (await r.json()).error } catch {}
+    if (stopped) return
+    if (error) { say(`No live video: ${error}`); return again(10) }
+    v.src = url; v.play().catch(() => {}); check()
+  }
+  function check() {  // the picture shows once it moves; a stream that stands still is opened again
+    clearTimeout(timer)
+    if (stopped) return
+    if (v.currentTime > at && at >= 0) { still = 0; if (v.hidden) say("") } else if (!v.paused || v.hidden) still++
+    at = v.currentTime
+    if (v.error || still > 15) { say("Connecting to the camera…"); return again(1) }
+    timer = setTimeout(check, 1000)
+  }
+  start()
+  return () => { stopped = true; clearTimeout(timer); v.removeAttribute("src"); v.load() }
+}
+
+// A camera only sends while it is shown here and this page is in sight. One that stays on screen keeps playing.
+function show() {
+  const wanted = document.hidden ? [] : cameras.filter(c => !only || c.name === only)
+  for (const [name, view] of views) if (!wanted.some(c => c.name === name)) { view.stop(); view.box.remove(); views.delete(name) }
+  cameras.forEach((c, n) => {
+    if (!wanted.includes(c) || views.has(c.name)) return
+    const stage = el("div", { className: "stage" }), box = el("figure", {}, el("figcaption", { textContent: c.label }), stage)
+    const next = cameras.slice(n + 1).map(x => views.get(x.name)?.box).find(Boolean)
+    $("views").insertBefore(box, next || null)
+    views.set(c.name, { box, stop: watch(n, stage) })
+  })
+  $("views").classList.toggle("one", views.size === 1)
+  for (const b of $("choice").children) b.setAttribute("aria-pressed", b.value === (only || ""))
+}
+function choose(name) {
+  only = name || null
+  history.replaceState(null, "", only ? "?" + new URLSearchParams({ camera: only }) : location.pathname)
+  show()
+}
+async function begin() {
+  try { cameras = (await (await fetch("api/status")).json()).cameras } catch { $("views").replaceChildren(el("p", { textContent: "The service did not answer. Trying again…" })); return setTimeout(begin, 5000) }
+  $("views").replaceChildren()
+  if (!cameras.some(c => c.name === only)) only = null
+  const button = (name, text) => el("button", { type: "button", value: name, textContent: text, onclick: () => choose(name) })
+  if (cameras.length > 1) $("choice").replaceChildren(button("", cameras.length === 2 ? "Both" : "All"), ...cameras.map(c => button(c.name, c.label)))
+  show()
+}
+begin(); document.addEventListener("visibilitychange", show)
+</script>
+</body>
+</html>

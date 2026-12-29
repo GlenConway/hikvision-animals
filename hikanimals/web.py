@@ -3,6 +3,7 @@ import asyncio
 import tempfile
 import threading
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -266,9 +267,19 @@ def share(request):
 LIVE_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".mp4": "video/mp4", ".m4s": "video/iso.segment"}
 
 
+def _at_home(request):
+    return not _family(request) and not request.scope.get("signed_in")
+
+
+async def live_page(request):
+    if not _at_home(request):
+        return JSONResponse({"error": "not allowed"}, 403)
+    return FileResponse(Path(__file__).parent / "static" / "live.html", headers={"Cache-Control": "no-cache"})
+
+
 def live_video(request):
     """Live pictures, on the home port only: never through a login or a shared link."""
-    if _family(request) or request.scope.get("signed_in"):
+    if not _at_home(request):
         return JSONResponse({"error": "not allowed"}, 403)
     cameras, n = list(config.CAMERAS), request.path_params["n"]
     if n >= len(cameras):
@@ -308,7 +319,13 @@ async def healthz(request):
     return JSONResponse({"ok": True})
 
 
-app = auth.Gate(Starlette(routes=[
+@asynccontextmanager
+async def lifespan(app):
+    yield
+    live.stop_all()
+
+
+app = auth.Gate(Starlette(lifespan=lifespan, routes=[
     Route("/login", auth.login, methods=["GET", "POST"]),
     Route("/logout", auth.logout, methods=["POST"]),
     Route("/", home),
@@ -322,6 +339,7 @@ app = auth.Gate(Starlette(routes=[
     Route("/api/events/{id:int}/fetch", fetch, methods=["POST"]),
     Route("/api/events/{id:int}/mark", mark, methods=["POST"]),
     Route("/api/events/{id:int}/name", name, methods=["POST"]),
+    Route("/live", live_page),
     Route("/api/live/{n:int}/{file}", live_video),
     Route("/api/share", share, methods=["POST"]),
     Route("/api/unshare", share, methods=["POST"]),

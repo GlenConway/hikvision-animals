@@ -1,5 +1,4 @@
 """Live video. While someone watches a camera, one ffmpeg repacks its stream for the browser without re-encoding it."""
-import atexit
 import logging
 import re
 import shutil
@@ -109,6 +108,11 @@ def _close_idle():
                     s.lock.release()
 
 
+def stop_all():
+    for s in list(streams.values()):
+        s.stop()
+
+
 def get(camera, name):
     """Path of the playlist or one piece of video, or None. Asking for the playlist starts the stream."""
     if not FILES.fullmatch(name):
@@ -116,7 +120,6 @@ def get(camera, name):
     with watching:
         if not streams:
             threading.Thread(target=_close_idle, daemon=True).start()
-            atexit.register(lambda: [s.stop() for s in streams.values()])
         s = streams.setdefault(camera, Stream(camera))
     if name == "live.m3u8":
         s.asked = time.time()

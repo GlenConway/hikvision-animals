@@ -12,7 +12,7 @@ Port 8090 has no login, and it can play anything recorded on the cameras. Keep i
 
 ## Live view
 
-"Live view" on port 8090 shows all cameras at full quality, a few seconds behind. The cameras only send while someone is watching. It needs a current Chrome, Edge or Safari. It is not on port 8091 or in shared links, so nobody outside can watch.
+"Live view" on port 8090 opens a page with both cameras, or the one you choose, at full quality and a few seconds behind. The address remembers the choice, so it can be bookmarked. A camera only sends while someone is watching it. It needs a current Chrome, Edge or Safari. It is not on port 8091 or in shared links, so nobody outside can watch.
 
 ## Zooming in
 
